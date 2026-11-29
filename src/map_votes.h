@@ -17,6 +17,8 @@
  * this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#pragma once
+
 #include "common.h"
 #include "entity/ccsplayercontroller.h"
 #include "steam/isteamugc.h"
@@ -94,9 +96,18 @@ public:
 	std::shared_ptr<CCooldown> GetCooldown();
 	std::string GetCooldownText(bool bPlural);
 
+	// Maps are compared by workshop ID when both have one, since different workshop addons can share a level name
+	bool MatchesIdentifiers(const char* pszName, uint64 iWorkshopId)
+	{
+		if (GetWorkshopId() != 0 && iWorkshopId != 0)
+			return GetWorkshopId() == iWorkshopId;
+
+		return GetName()[0] != '\0' && !V_strcasecmp(GetName(), pszName);
+	}
+
 	bool operator==(CMap& other)
 	{
-		return (this->GetName()[0] != '\0' && !V_strcasecmp(this->GetName(), other.GetName())) || (this->GetWorkshopId() != 0 && this->GetWorkshopId() == other.GetWorkshopId());
+		return MatchesIdentifiers(other.GetName(), other.GetWorkshopId());
 	}
 
 private:

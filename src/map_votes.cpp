@@ -1410,7 +1410,7 @@ std::pair<int, std::shared_ptr<CMap>> CMapVoteSystem::GetMapInfoByIdentifiers(co
 	{
 		auto pMap = GetMapByIndex(i);
 
-		if ((pMap->GetName()[0] != '\0' && !V_strcasecmp(pMap->GetName(), pszMapName)) || (pMap->GetWorkshopId() != 0 && pMap->GetWorkshopId() == iWorkshopId))
+		if (pMap->MatchesIdentifiers(pszMapName, iWorkshopId))
 			return {i, pMap};
 	}
 
