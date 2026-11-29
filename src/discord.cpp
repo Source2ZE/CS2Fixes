@@ -37,7 +37,7 @@ void DiscordHttpCallback(HTTPRequestHandle request, json response)
 		Message("Discord post received response: %s\n", response.dump().c_str());
 }
 
-void CDiscordBotManager::PostDiscordMessage(const char* pszDiscordBotName, const char* pszMessage)
+void CDiscordBotManager::PostDiscordMessage(const char* pszDiscordBotName, const char* pszMessage, const json& jEmbed)
 {
 	for (auto pBot : m_vecDiscordBots)
 	{
@@ -45,16 +45,20 @@ void CDiscordBotManager::PostDiscordMessage(const char* pszDiscordBotName, const
 			Message("The bot is %s with %s webhook and %s avatar.\n", pBot->GetName(), pBot->GetWebhookUrl(), pBot->GetAvatarUrl());
 
 		if (!V_stricmp(pszDiscordBotName, pBot->GetName()))
-			pBot->PostMessage(pszMessage);
+			pBot->PostMessage(pszMessage, jEmbed);
 	}
 }
 
-void CDiscordBot::PostMessage(std::string strMessage)
+void CDiscordBot::PostMessage(std::string strMessage, const json& jEmbed)
 {
 	json jRequestBody;
 
 	// Fill up the Json fields
-	jRequestBody["content"] = strMessage;
+	if (!strMessage.empty())
+		jRequestBody["content"] = strMessage;
+
+	if (!jEmbed.is_null())
+		jRequestBody["embeds"] = json::array({jEmbed});
 
 	if (m_bOverrideName)
 		jRequestBody["username"] = m_strName;

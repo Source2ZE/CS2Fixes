@@ -18,6 +18,7 @@
  */
 
 #include "httpmanager.h"
+#include "vendor/nlohmann/json.hpp"
 
 class CDiscordBot
 {
@@ -33,7 +34,7 @@ public:
 	const char* GetName() { return m_strName.c_str(); };
 	const char* GetWebhookUrl() { return m_strWebhookUrl.c_str(); };
 	const char* GetAvatarUrl() { return m_strAvatarUrl.c_str(); };
-	void PostMessage(std::string strMessage);
+	void PostMessage(std::string strMessage, const json& jEmbed = json());
 
 private:
 	std::string m_strName;
@@ -50,7 +51,7 @@ public:
 		LoadDiscordBotsConfig();
 	}
 
-	void PostDiscordMessage(const char* pszDiscordBotName, const char* pszMessage);
+	void PostDiscordMessage(const char* pszDiscordBotName, const char* pszMessage, const json& jEmbed = json());
 	bool LoadDiscordBotsConfig();
 
 private:
