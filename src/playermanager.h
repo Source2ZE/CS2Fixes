@@ -29,6 +29,7 @@
 #include "steam/steamclientpublic.h"
 #include "tier0/bitvec.h"
 #include "tier0/utlvector.h"
+#include <map>
 #include <playerslot.h>
 
 extern CConVar<bool> g_cvarFlashLightTransmitOthers;
@@ -332,6 +333,7 @@ public:
 	int GetEntwatchHudSize() { return m_iEntwatchHudSize; }
 	bool GetTopDefenderStatus() { return m_bTopDefender; }
 	float GetLastVoiceTime() { return m_flLastVoiceTime; }
+	std::multimap<uint64, double>& GetVoiceQueue() { return m_mapVoiceQueue; }
 	float GetBeaconEnabledTime() { return m_flBeaconEnabledTime; }
 	std::string GetOriginalClanTag() { return m_strOriginalClanTag; }
 	bool IsOriginalClanTagSaved() { return m_bOriginalClanTagSaved; }
@@ -409,6 +411,7 @@ private:
 	int m_iEntwatchHudSize;
 	bool m_bTopDefender;
 	float m_flLastVoiceTime;
+	std::multimap<uint64, double> m_mapVoiceQueue; // (section_number << 32 | sequence_bytes) -> relay time
 	float m_flBeaconEnabledTime;
 	std::string m_strOriginalClanTag;
 	bool m_bOriginalClanTagSaved;

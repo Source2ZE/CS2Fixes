@@ -83,6 +83,7 @@ KHOOK_VIRTUAL(UnloadSpawnGroup, &IVEngineServer2::UnloadSpawnGroup, g_pEngineSer
 KHook::Virtual<IGameTypes, void, const char*, const CUtlStringList&> createWorkshopMapGroupHook(0U, Hook_CreateWorkshopMapGroup, nullptr);
 KHook::Virtual<IGameEventManager2, int, const char*, bool> loadEventsFromFileHook(&IGameEventManager2::LoadEventsFromFile, Hook_LoadEventsFromFile, nullptr);
 KHook::Virtual<CServerSideClient, bool, const CNetMessagePB<CCLCMsg_VoiceData>&> processVoiceDataHook(&CServerSideClient::ProcessVoiceData, Hook_ProcessVoiceData, nullptr);
+KHook::Virtual<CServerSideClient, bool, const CNetMessage*, NetChannelBufType_t> sendNetMessageHook(&CServerSideClient::SendNetMessage, Hook_SendNetMessage, nullptr);
 KHook::Virtual<CVPhys2World, void, CUtlVector<TouchLinked_t>*, bool> getTouchingListHook(0U, nullptr, Hook_GetTouchingList_Post);
 KHook::Virtual<CCSPlayer_MovementServices, void, double> checkMovingGroundHook(0U, Hook_CheckMovingGround, nullptr);
 KHook::Virtual<CCSPlayer_WeaponServices, void, CBasePlayerWeapon*, Vector*, Vector*> dropWeaponHook(0U, nullptr, Hook_DropWeapon_Post);
@@ -150,6 +151,7 @@ void InitVirtualHooks()
 
 	SetupGlobalVirtualHook(loadEventsFromFileHook, g_pCGameEventManagerVTable, modules::server, "CGameEventManager");
 	SetupGlobalVirtualHook(processVoiceDataHook, g_pCServerSideClientVTable, modules::engine, "CServerSideClient");
+	SetupGlobalVirtualHook(sendNetMessageHook, g_pCServerSideClientVTable, modules::engine, "CServerSideClient");
 	SetupGlobalVirtualHook(getTouchingListHook, g_pCVPhys2WorldVTable, modules::vphysics2, "CVPhys2World", "CVPhys2World::GetTouchingList");
 	SetupGlobalVirtualHook(checkMovingGroundHook, g_pCCSPlayer_MovementServicesVTable, modules::server, "CCSPlayer_MovementServices", "CCSPlayer_MovementServices::CheckMovingGround");
 	SetupGlobalVirtualHook(dropWeaponHook, g_pCCSPlayer_WeaponServicesVTable, modules::server, "CCSPlayer_WeaponServices", "CCSPlayer_WeaponServices::DropWeapon");
@@ -167,6 +169,7 @@ void RemoveVirtualHooks()
 {
 	loadEventsFromFileHook.RemoveGlobal((IGameEventManager2*)&g_pCGameEventManagerVTable);
 	processVoiceDataHook.RemoveGlobal((CServerSideClient*)&g_pCServerSideClientVTable);
+	sendNetMessageHook.RemoveGlobal((CServerSideClient*)&g_pCServerSideClientVTable);
 	createWorkshopMapGroupHook.Remove(g_pGameTypes);
 	getTouchingListHook.RemoveGlobal((CVPhys2World*)&g_pCVPhys2WorldVTable);
 	checkMovingGroundHook.RemoveGlobal((CCSPlayer_MovementServices*)&g_pCCSPlayer_MovementServicesVTable);
@@ -876,18 +879,59 @@ KHook::Return<int> Hook_LoadEventsFromFile(IGameEventManager2* pThis, const char
 	return {KHook::Action::Ignore};
 }
 
+CConVar<int> g_cvarVoiceQueueLimit("cs2f_voice_queue_limit", FCVAR_NONE, "Maximum voice packets a player can make other clients hold in their voice jitter buffer before being kicked, 0 to disable", 1000);
+
 KHook::Return<bool> Hook_ProcessVoiceData(CServerSideClient* pClient, const CNetMessagePB<CCLCMsg_VoiceData>& msg)
 {
+	int slot = pClient->GetPlayerSlot().Get();
 	ZEPlayer* pPlayer = g_playerManager->GetPlayer(pClient->GetPlayerSlot());
 
 	if (!pPlayer)
 		return {KHook::Action::Ignore};
 
+	// Clients queue out-of-order voice packets sorted by (section, sequence) and only expire them from the front, so backwards sequences
+	// grow the queue until clients stack overflow (~120k). Track a worst-case copy of that queue and kick before it gets large.
+	if (g_cvarVoiceQueueLimit.Get() > 0)
+	{
+		double flTime = Plat_FloatTime();
+		auto& voiceQueue = pPlayer->GetVoiceQueue();
+
+		while (!voiceQueue.empty() && voiceQueue.begin()->second <= flTime - 1.0)
+			voiceQueue.erase(voiceQueue.begin());
+
+		if (voiceQueue.size() >= g_cvarVoiceQueueLimit.Get())
+		{
+			Message("%i exceeded voice queue limit with %i\n", slot, g_cvarVoiceQueueLimit.Get());
+			g_pEngineServer2->DisconnectClient(slot, NETWORK_DISCONNECT_OVERFLOW, "Voice data overflow");
+			return {KHook::Action::Supersede, true};
+		}
+
+		voiceQueue.emplace(((uint64)msg.audio().section_number() << 32) | (uint32)msg.audio().sequence_bytes(), flTime);
+	}
+
 	if (pPlayer->IsMuted())
 		return {KHook::Action::Supersede, true};
 
+	float voiceLevel = msg.audio().voice_level();
+
+	// Clients don't show players as talking at -90 dB or lower (or NaN)
+	if (msg.has_audio() && (voiceLevel <= -90.0f || std::isnan(voiceLevel)))
+		const_cast<CNetMessagePB<CCLCMsg_VoiceData>&>(msg).mutable_audio()->set_voice_level(-89.0f);
+
 	if (GetGlobals())
 		pPlayer->SetLastVoiceTime(GetGlobals()->curtime);
+
+	return {KHook::Action::Ignore};
+}
+
+CConVar<bool> g_cvarBlockPeerList("cs2f_block_peer_list", FCVAR_NONE, "Whether to stop sending clients the P2P peer list", true);
+
+KHook::Return<bool> Hook_SendNetMessage(CServerSideClient* pClient, const CNetMessage* pData, NetChannelBufType_t bufType)
+{
+	// Clients can send voice data directly to others with P2P, prevent it by not sending the P2P peer list
+	// Seems unused by normal clients, and modified clients can use it to get voice exploits past server-side fixes
+	if (g_cvarBlockPeerList.Get() && pData->GetNetMessage()->GetMessageId() == svc_PeerList)
+		return {KHook::Action::Supersede, true};
 
 	return {KHook::Action::Ignore};
 }
