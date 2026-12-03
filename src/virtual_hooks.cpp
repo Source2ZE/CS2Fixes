@@ -490,6 +490,7 @@ void SayChatMessageWithTimer(CUserMessageSayText* pMsg)
 
 CConVar<bool> g_cvarEnableTriggerTimer("cs2f_trigger_timer_enable", FCVAR_NONE, "Whether to process countdown messages said by Console (e.g. Hold for 10 seconds) and append the round time where the countdown resolves", false);
 CConVar<bool> g_cvarBlockParticleMsgs("cs2f_block_particle_msgs", FCVAR_NONE, "Whether to block CUserMsg_ParticleManager messages to fix lag/crashes, experimental", false);
+CConVar<bool> g_cvarModeMusicOverride("cs2f_mode_music_override", FCVAR_NONE, "Whether to override the value of 'use_mode_music_volume' param on soundevents to 0. Stops 'Unable to acquire convar value' spam to client consoles", false);
 
 KHook::Return<void> Hook_PostEventAbstract(IGameEventSystem* pThis, CSplitScreenSlot nSlot, bool bLocalOnly, int nClientCount, const uint64* clients,
 										   NetMessageInfo_t* pEvent, const CNetMessage* pData, unsigned long nSize, NetChannelBufType_t bufType)
@@ -552,6 +553,12 @@ KHook::Return<void> Hook_PostEventAbstract(IGameEventSystem* pThis, CSplitScreen
 
 		if (g_cvarEnableZR.Get())
 			ZR_PostEventAbstract_SosStartSoundEvent(clients, msg);
+
+		// string taken from packed_params in SosSetSoundEventParams,
+		// using snd_event_param entity with param 'use_mode_music_volume' and value 0.
+		// soundevents played through entities should generally have empty packed_params
+		if (g_cvarModeMusicOverride.Get() && msg->packed_params().empty())
+			msg->set_packed_params(std::string("\xF2\xCD\x7F\x0E\x08\x04\x00\x00\x00\x00\x00", 11));
 
 		if (g_cvarEnableStopSound.Get())
 		{
