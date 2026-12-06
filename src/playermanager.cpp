@@ -905,16 +905,34 @@ void CPlayerManager::OnClientPutInServer(CPlayerSlot slot)
 	if (!GetNetworkGameServer())
 		return;
 
+	SyncLoadedSpawnGroups(GetClientBySlot(slot));
+}
+
+// Replace the client's spawn group list with the server's unless it already holds exactly the loaded groups.
+// Comparing counts alone is not enough: unloading one group and loading another keeps the count the same.
+void SyncLoadedSpawnGroups(CServerSideClient* pClient)
+{
+	if (!pClient || !GetNetworkGameServer())
+		return;
+
 	auto& spawnGroups = GetNetworkGameServer()->m_SpawnGroups;
-	CServerSideClient* pClient = GetClientBySlot(slot);
+	auto& loaded = pClient->m_LoadedSpawnGroups;
 
-	if (pClient && pClient->m_LoadedSpawnGroups.Count() != spawnGroups.Count())
+	if (loaded.Count() == spawnGroups.Count())
 	{
-		pClient->m_LoadedSpawnGroups.RemoveAll();
+		bool bSame = true;
 
-		for (const auto& spawnGroup : spawnGroups)
-			pClient->m_LoadedSpawnGroups.AddToTail(spawnGroup.key);
+		for (int i = 0; i < loaded.Count() && bSame; i++)
+			bSame = spawnGroups.Find(loaded[i]) != spawnGroups.InvalidIndex();
+
+		if (bSame)
+			return;
 	}
+
+	loaded.RemoveAll();
+
+	for (const auto& spawnGroup : spawnGroups)
+		loaded.AddToTail(spawnGroup.key);
 }
 
 void CPlayerManager::OnLateLoad()
