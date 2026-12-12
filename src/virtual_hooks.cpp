@@ -488,6 +488,8 @@ void SayChatMessageWithTimer(CUserMessageSayText* pMsg)
 	pMsg->set_text(buf);
 }
 
+std::map<CEntityHandle, int> g_mapKnifeAttackers;
+
 CConVar<bool> g_cvarEnableTriggerTimer("cs2f_trigger_timer_enable", FCVAR_NONE, "Whether to process countdown messages said by Console (e.g. Hold for 10 seconds) and append the round time where the countdown resolves", false);
 CConVar<bool> g_cvarBlockParticleMsgs("cs2f_block_particle_msgs", FCVAR_NONE, "Whether to block CUserMsg_ParticleManager messages to fix lag/crashes, experimental", false);
 
@@ -527,6 +529,14 @@ KHook::Return<void> Hook_PostEventAbstract(IGameEventSystem* pThis, CSplitScreen
 		*(uint64*)clients &= ~g_playerManager->GetStopSoundMask();
 		*(uint64*)clients &= ~g_playerManager->GetSilenceSoundMask();
 	}
+	else if (pEvent->m_MessageId == CS_UM_WeaponSound)
+	{
+		if (g_cvarEnableStopSound.Get())
+		{
+			*(uint64*)clients &= ~g_playerManager->GetStopSoundMask();
+			*(uint64*)clients &= ~g_playerManager->GetSilenceSoundMask();
+		}
+	}
 	else if (pEvent->m_MessageId == GE_PlaceDecalEvent)
 	{
 		*(uint64*)clients &= ~g_playerManager->GetStopDecalsMask();
@@ -555,9 +565,16 @@ KHook::Return<void> Hook_PostEventAbstract(IGameEventSystem* pThis, CSplitScreen
 
 		if (g_cvarEnableStopSound.Get())
 		{
+			static uint32 autoSwitchHash;
 			static std::set<uint32> soundEventHashes;
 
 			ExecuteOnce(
+				autoSwitchHash = GetSoundEventHash("Weapon.AutoSemiAutoSwitch");
+				soundEventHashes.insert(GetSoundEventHash("Weapon_Knife.HitWall"));
+				soundEventHashes.insert(GetSoundEventHash("Weapon_Knife.Hit.Light.Backstab.Flesh"));
+				soundEventHashes.insert(GetSoundEventHash("Weapon_Knife.Hit.Light.Flesh"));
+				soundEventHashes.insert(GetSoundEventHash("Weapon_Knife.Hit.Heavy.Backstab.Flesh"));
+				soundEventHashes.insert(GetSoundEventHash("Weapon_Knife.Hit.Heavy.Flesh"));
 				soundEventHashes.insert(GetSoundEventHash("Weapon_sg556.ZoomIn"));
 				soundEventHashes.insert(GetSoundEventHash("Weapon_sg556.ZoomOut"));
 				soundEventHashes.insert(GetSoundEventHash("Weapon_AUG.ZoomIn"));
@@ -571,42 +588,40 @@ KHook::Return<void> Hook_PostEventAbstract(IGameEventSystem* pThis, CSplitScreen
 				soundEventHashes.insert(GetSoundEventHash("Weapon_AWP.Zoom"));
 				soundEventHashes.insert(GetSoundEventHash("Weapon_AWP.ZoomOut"));
 				soundEventHashes.insert(GetSoundEventHash("Weapon_Revolver.Prepare"));
-				soundEventHashes.insert(GetSoundEventHash("Weapon.AutoSemiAutoSwitch")););
+				soundEventHashes.insert(autoSwitchHash););
 
 			if (!soundEventHashes.contains(msg->soundevent_hash()))
 				return {KHook::Action::Ignore};
 
 			uint64 stopSoundMask = g_playerManager->GetStopSoundMask();
 			uint64 silenceSoundMask = g_playerManager->GetSilenceSoundMask();
-
-			if (!msg->has_source_entity_index())
-				return {KHook::Action::Ignore};
-
-			CBaseEntity* pSourceEntity = (CBaseEntity*)g_pEntitySystem->GetEntityInstance(CEntityIndex(msg->source_entity_index()));
 			int playerSlot = -1;
 
-			if (!pSourceEntity)
-				return {KHook::Action::Ignore};
-
-			if (pSourceEntity->IsPawn() && ((CCSPlayerPawn*)pSourceEntity)->GetController())
+			if (msg->has_source_entity_index())
 			{
-				playerSlot = ((CCSPlayerPawn*)pSourceEntity)->GetController()->GetPlayerSlot();
+				CBaseEntity* pSourceEntity = (CBaseEntity*)g_pEntitySystem->GetEntityInstance(CEntityIndex(msg->source_entity_index()));
+
+				if (pSourceEntity && pSourceEntity->IsPawn())
+				{
+					if (msg->soundevent_hash() == autoSwitchHash)
+					{
+						if (((CCSPlayerPawn*)pSourceEntity)->GetController())
+							playerSlot = ((CCSPlayerPawn*)pSourceEntity)->GetController()->GetPlayerSlot();
+					}
+					else if (auto it = g_mapKnifeAttackers.find(pSourceEntity->GetHandle()); it != g_mapKnifeAttackers.end())
+					{
+						// Source entity of knife flesh hits is the victim, so the attacker is grabbed in the TakeDamageOld detour instead
+						playerSlot = it->second;
+					}
+				}
 			}
-			else if (!V_strncasecmp(pSourceEntity->GetClassname(), "weapon_", 7))
+
+			if (playerSlot != -1)
 			{
-				CCSPlayerPawn* pPawn = (CCSPlayerPawn*)pSourceEntity->m_hOwnerEntity().Get();
-
-				if (pPawn && pPawn->IsPawn() && pPawn->GetController())
-					playerSlot = pPawn->GetController()->GetPlayerSlot();
-			}
-
-			// Remove player who triggered this sound from masks
-			// Because some of these sounds never get played locally (Zoom's, Knife Hit/Stab)
-			if (playerSlot != -1 && g_playerManager->IsPlayerUsingStopSound(playerSlot))
+				// Remove player who triggered this sound from masks, because some of these sounds never get played locally (auto switches, knife flesh hits)
 				stopSoundMask &= ~((uint64)1 << playerSlot);
-
-			if (playerSlot != -1 && g_playerManager->IsPlayerUsingSilenceSound(playerSlot))
 				silenceSoundMask &= ~((uint64)1 << playerSlot);
+			}
 
 			// Filter out people using stop/silence sound from hearing this sound from other players
 			*(uint64*)clients &= ~stopSoundMask;

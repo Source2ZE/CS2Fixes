@@ -26,6 +26,7 @@
 #include "buttonwatch.h"
 #include "commands.h"
 #include "common.h"
+#include "ctimer.h"
 #include "customio.h"
 #include "detours.h"
 #include "engine2/serversideclient.h"
@@ -51,6 +52,7 @@
 #include "playermanager.h"
 #include "pushentity.h"
 #include "tier0/vprof.h"
+#include "virtual_hooks.h"
 #include "votemanager.h"
 #include "zombiereborn.h"
 
@@ -127,6 +129,17 @@ KHook::Return<int64> Detour_CBaseEntity_TakeDamageOld(CBaseEntity* pThis, CTakeD
 			pInfo->m_flDamage,
 			pInfo->m_bitsDamageType);
 #endif
+
+	if (g_cvarEnableStopSound.Get() && pInfo->m_bitsDamageType & DMG_SLASH && pInfo->m_AttackerInfo.m_bIsPawn && pThis->IsPawn())
+	{
+		CHandle<CBaseEntity> hVictim = pThis->GetHandle();
+		g_mapKnifeAttackers[hVictim] = pInfo->m_AttackerInfo.m_nAttackerPlayerSlot;
+
+		CTimer::Create(0.0f, TIMERFLAG_NONE, [hVictim]() {
+			g_mapKnifeAttackers.erase(hVictim);
+			return -1.0f;
+		});
+	}
 
 	// Block all player damage if desired
 	if (g_cvarBlockAllDamage.Get() && pThis->IsPawn())

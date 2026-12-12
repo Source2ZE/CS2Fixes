@@ -30,6 +30,8 @@
 #include "networksystem/inetworkmessages.h"
 #include "tier0/utlstringlist.h"
 
+#include <map>
+
 class CCSPlayer_MovementServices;
 class CServerSideClient;
 struct TouchLinked_t;
@@ -43,6 +45,8 @@ class CTraceFilter;
 class CGameConfig;
 class IEngineServiceMgr;
 class IVEngineServer2;
+
+extern std::map<CEntityHandle, int> g_mapKnifeAttackers;
 
 void InitVirtualHooks();
 void RemoveVirtualHooks();
