@@ -894,35 +894,12 @@ KHook::Return<int> Hook_LoadEventsFromFile(IGameEventManager2* pThis, const char
 	return {KHook::Action::Ignore};
 }
 
-CConVar<int> g_cvarVoiceQueueLimit("cs2f_voice_queue_limit", FCVAR_NONE, "Maximum voice packets a player can make other clients hold in their voice jitter buffer before being kicked, 0 to disable", 1000);
-
 KHook::Return<bool> Hook_ProcessVoiceData(CServerSideClient* pClient, const CNetMessagePB<CCLCMsg_VoiceData>& msg)
 {
-	int slot = pClient->GetPlayerSlot().Get();
 	ZEPlayer* pPlayer = g_playerManager->GetPlayer(pClient->GetPlayerSlot());
 
 	if (!pPlayer)
 		return {KHook::Action::Ignore};
-
-	// Clients queue out-of-order voice packets sorted by (section, sequence) and only expire them from the front, so backwards sequences
-	// grow the queue until clients stack overflow (~120k). Track a worst-case copy of that queue and kick before it gets large.
-	if (g_cvarVoiceQueueLimit.Get() > 0)
-	{
-		double flTime = Plat_FloatTime();
-		auto& voiceQueue = pPlayer->GetVoiceQueue();
-
-		while (!voiceQueue.empty() && voiceQueue.begin()->second <= flTime - 1.0)
-			voiceQueue.erase(voiceQueue.begin());
-
-		if (voiceQueue.size() >= g_cvarVoiceQueueLimit.Get())
-		{
-			Message("%i exceeded voice queue limit with %i\n", slot, g_cvarVoiceQueueLimit.Get());
-			g_pEngineServer2->DisconnectClient(slot, NETWORK_DISCONNECT_OVERFLOW, "Voice data overflow");
-			return {KHook::Action::Supersede, true};
-		}
-
-		voiceQueue.emplace(((uint64)msg.audio().section_number() << 32) | (uint32)msg.audio().sequence_bytes(), flTime);
-	}
 
 	if (pPlayer->IsMuted())
 		return {KHook::Action::Supersede, true};
@@ -939,12 +916,12 @@ KHook::Return<bool> Hook_ProcessVoiceData(CServerSideClient* pClient, const CNet
 	return {KHook::Action::Ignore};
 }
 
-CConVar<bool> g_cvarBlockPeerList("cs2f_block_peer_list", FCVAR_NONE, "Whether to stop sending clients the P2P peer list", true);
+CConVar<bool> g_cvarBlockPeerList("cs2f_block_peer_list", FCVAR_NONE, "Whether to stop sending clients the P2P peer list", false);
 
 KHook::Return<bool> Hook_SendNetMessage(CServerSideClient* pClient, const CNetMessage* pData, NetChannelBufType_t bufType)
 {
 	// Clients can send voice data directly to others with P2P, prevent it by not sending the P2P peer list
-	// Seems unused by normal clients, and modified clients can use it to get voice exploits past server-side fixes
+	// Seems unused by normal clients, and modified clients can use it to get voice past server-side handling
 	if (g_cvarBlockPeerList.Get() && pData->GetNetMessage()->GetMessageId() == svc_PeerList)
 		return {KHook::Action::Supersede, true};
 
