@@ -559,7 +559,8 @@ CConVar<int> g_cvarSoundEventLimitVoices("cs2f_soundevent_limit_voices", FCVAR_N
 CConVar<float> g_cvarSoundEventLimitHoldTime("cs2f_soundevent_limit_hold_time", FCVAR_NONE, "Seconds one soundevent start is assumed to keep a voice in use when the soundevent has no duration of its own", 1.0f, true, 0.05f, false, 0.0f);
 CConVar<float> g_cvarSoundEventLimitMaxHoldTime("cs2f_soundevent_limit_max_hold_time", FCVAR_NONE, "Longest seconds one soundevent start is counted for when the soundevent has a duration, the duration is one pass of the sound and stops are not tracked, so a long music or ambient soundevent must not hold a voice for minutes", 10.0f, true, 0.25f, false, 0.0f);
 CConVar<float> g_cvarSoundEventLimitReserve("cs2f_soundevent_limit_reserve", FCVAR_NONE, "Fraction of the voice budget kept for soundevents that are not being spammed, a soundevent already holding 4 or more voices is refused once the rest is used", 0.25f, true, 0.0f, true, 1.0f);
-CConVar<bool> g_cvarSoundEventLimitDebug("cs2f_soundevent_limit_debug", FCVAR_NONE, "Whether to print (at most once per second per player) how many soundevent starts were sent, how many were dropped by the limiter and by the throttle, and which soundevent was dropped last", false);
+CConVar<bool> g_cvarSoundEventLimitDebug("cs2f_soundevent_limit_debug", FCVAR_NONE, "Whether to print (at most once per second per player) how many soundevent starts were sent, how many were dropped by the limiter, by the throttle and by the footstep distance limit, and which soundevent was dropped last", false);
+CConVar<float> g_cvarSoundEventFootstepMaxDistance("cs2f_soundevent_footstep_max_distance", FCVAR_NONE, "Furthest distance in units a footstep soundevent (steps, landings, water steps and the jump sound) is sent to a living player, 0 to send it to everyone. The game only limits the jump sound itself, to sv_max_distance_transmit_footsteps (1250). Dead players and spectators are not limited", 0.0f, true, 0.0f, false, 0.0f);
 CConVar<bool> g_cvarSoundEventThrottleEnable("cs2f_soundevent_throttle_enable", FCVAR_NONE, "Whether to limit how often the same soundevent is started for each client, independent of cs2f_soundevent_limit_enable", false);
 CConVar<int> g_cvarSoundEventThrottleMax("cs2f_soundevent_throttle_max", FCVAR_NONE, "How many starts of the same soundevent a client is sent per cs2f_soundevent_throttle_window, the rest of them are dropped", 8, true, 1, false, 0);
 CConVar<float> g_cvarSoundEventThrottleWindow("cs2f_soundevent_throttle_window", FCVAR_NONE, "Seconds in which a client is sent at most cs2f_soundevent_throttle_max starts of the same soundevent", 0.5f, true, 0.05f, false, 0.0f);
@@ -620,10 +621,43 @@ static void SoundEventLimit_PrintStats(int slot, double now)
 	}
 
 	CCSPlayerController* pController = CCSPlayerController::FromSlot(slot);
-	Message("Soundevent limiter: %s (slot %d) %u starts sent, dropped in the last second: %u by the limiter, %u by the throttle, last dropped: %s\n", pController ? pController->GetPlayerName() : "unknown", slot, taken.m_uSent, taken.m_uDroppedBudget, taken.m_uDroppedThrottle, pName);
+	Message("Soundevent limiter: %s (slot %d) %u starts sent, dropped in the last second: %u by the limiter, %u by the throttle, %u by the distance limit, last dropped: %s\n", pController ? pController->GetPlayerName() : "unknown", slot, taken.m_uSent, taken.m_uDroppedBudget, taken.m_uDroppedThrottle, taken.m_uDroppedDistance, pName);
 }
 
-// Removes clients that are over the throttle or whose voice budget is used up from the recipients of this start
+// The position a footstep start comes from, false when it has none to measure from
+static bool SoundEventLimit_GetFootstepSource(const CMsgSosStartSoundEvent* msg, Vector& vecSource)
+{
+	// The field defaults to -1 when the start has no source entity
+	if (!msg->has_source_entity_index() || msg->source_entity_index() < 0)
+		return false;
+
+	CBaseEntity* pSourceEntity = (CBaseEntity*)g_pEntitySystem->GetEntityInstance(CEntityIndex(msg->source_entity_index()));
+
+	if (!pSourceEntity || !pSourceEntity->m_CBodyComponent() || !pSourceEntity->m_CBodyComponent()->m_pSceneNode())
+		return false;
+
+	vecSource = pSourceEntity->GetAbsOrigin();
+	return true;
+}
+
+// Whether a footstep from vecSource is out of range for this client. Only a client whose own pawn is alive listens from
+// there, a dead client or a spectator listens from another position and is never out of range
+static bool SoundEventLimit_IsFootstepOutOfRange(int slot, const Vector& vecSource, float flMaxDistanceSqr)
+{
+	CCSPlayerController* pController = CCSPlayerController::FromSlot(slot);
+
+	if (!pController)
+		return false;
+
+	CCSPlayerPawn* pPawn = pController->GetPlayerPawn();
+
+	if (!pPawn || !pPawn->IsAlive() || !pPawn->m_CBodyComponent() || !pPawn->m_CBodyComponent()->m_pSceneNode())
+		return false;
+
+	return pPawn->GetAbsOrigin().DistToSqr(vecSource) > flMaxDistanceSqr;
+}
+
+// Removes clients that are too far from a footstep, over the throttle or whose voice budget is used up from the recipients of this start
 static void SoundEventLimit_PostEventAbstract_SosStartSoundEvent(int nClientCount, const uint64* clients, const CMsgSosStartSoundEvent* msg)
 {
 	uint64* pMask = (uint64*)clients;
@@ -638,6 +672,12 @@ static void SoundEventLimit_PostEventAbstract_SosStartSoundEvent(int nClientCoun
 
 	const uint32 hash = msg->soundevent_hash();
 	const double now = Plat_FloatTime();
+
+	// Only footsteps the sound system names are measured, a soundevent of a map or an addon is left alone
+	const float flMaxDistance = g_cvarSoundEventFootstepMaxDistance.Get();
+	Vector vecFootstepSource(0.0f, 0.0f, 0.0f);
+	const bool bDistance = flMaxDistance > 0.0f && SoundEventInfo_IsFootstep(hash) && SoundEventLimit_GetFootstepSource(msg, vecFootstepSource);
+	const float flMaxDistanceSqr = flMaxDistance * flMaxDistance;
 
 	const int throttleMax = bThrottle ? MAX(g_cvarSoundEventThrottleMax.Get(), 1) : 1;
 	const float throttleWindow = bThrottle ? MAX(g_cvarSoundEventThrottleWindow.Get(), 0.05f) : 1.0f;
@@ -656,8 +696,15 @@ static void SoundEventLimit_PostEventAbstract_SosStartSoundEvent(int nClientCoun
 
 		CSoundEventStats& stats = s_SoundEventStats[i];
 
-		// The throttle comes first: a start it refuses is not charged to the budget
-		if (bThrottle && !g_SoundEventThrottle.Admit(i, hash, now, throttleMax, throttleWindow))
+		// Each mechanism only sees what the ones before it let through: a start that is dropped is not charged to the throttle
+		// or the budget
+		if (bDistance && SoundEventLimit_IsFootstepOutOfRange(i, vecFootstepSource, flMaxDistanceSqr))
+		{
+			*pMask &= ~bit;
+			stats.m_uDroppedDistance++;
+			stats.m_uLastDropped = hash;
+		}
+		else if (bThrottle && !g_SoundEventThrottle.Admit(i, hash, now, throttleMax, throttleWindow))
 		{
 			*pMask &= ~bit;
 			stats.m_uDroppedThrottle++;
@@ -745,7 +792,7 @@ KHook::Return<void> Hook_PostEventAbstract(IGameEventSystem* pThis, CSplitScreen
 			StopSound_PostEventAbstract_SosStartSoundEvent(clients, msg);
 
 		// Must stay last: only charge clients for starts they would really receive
-		if (g_cvarSoundEventThrottleEnable.Get() || g_cvarSoundEventLimitEnable.Get())
+		if (g_cvarSoundEventFootstepMaxDistance.Get() > 0.0f || g_cvarSoundEventThrottleEnable.Get() || g_cvarSoundEventLimitEnable.Get())
 			SoundEventLimit_PostEventAbstract_SosStartSoundEvent(nClientCount, clients, msg);
 	}
 	else if (pEvent->m_MessageId == UM_SayText)

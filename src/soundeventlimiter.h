@@ -126,10 +126,11 @@ struct CSoundEventStats
 	uint32_t m_uSent = 0;
 	uint32_t m_uDroppedBudget = 0;
 	uint32_t m_uDroppedThrottle = 0;
+	uint32_t m_uDroppedDistance = 0;
 	uint32_t m_uLastDropped = 0; // hash of the start dropped last, only meaningful while something was dropped
 	double m_flWindowStart = 0.0;
 
-	uint32_t Dropped() const { return m_uDroppedBudget + m_uDroppedThrottle; }
+	uint32_t Dropped() const { return m_uDroppedBudget + m_uDroppedThrottle + m_uDroppedDistance; }
 
 	// Ends the window and hands out its counts when at least a second has passed since the previous one, otherwise returns
 	// false and does nothing. Returns true only when something was dropped in the window and the counts are not stale: when

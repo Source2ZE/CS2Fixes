@@ -36,5 +36,10 @@ void SoundEventInfo_Reset();
 // Cached for the soundevents the sound system knows, not for unknown ones: one may still be loading
 float SoundEventInfo_GetDuration(uint32_t hash);
 
+// Whether the soundevent is a footstep: a step, a landing or a water step (its name contains ".Step", the game's own test),
+// or the jump sound (Default.WalkJump). False when the name is unknown, so a soundevent the sound system does not know is
+// never taken for one. Cached per soundevent the sound system knows
+bool SoundEventInfo_IsFootstep(uint32_t hash);
+
 // The soundevent's name, nullptr when it is unknown or without a sound system. Valid for the rest of the process
 const char* SoundEventInfo_GetName(uint32_t hash);
