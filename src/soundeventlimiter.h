@@ -23,23 +23,42 @@
 #include <vector>
 
 // Estimates how many playback voices each client has in use from the soundevent starts the server sent it
-// (CMsgSosStartSoundEvent), and refuses further starts for a client whose estimate has reached its budget.
+// (CMsgSosStartSoundEvent): live starts x voices per start, a start being live for its hold time. A further start is
+// refused for a client whose estimate has reached its budget, and admissions are spread evenly in time instead of
+// refilling the whole budget in one tick: each client has a bucket of voice-seconds that refills at `budget` per second,
+// and an admitted start takes voices per start x hold out of it.
 // Plain C++, no engine types: the caller passes the player slot, the soundevent hash and the current time.
 class CSoundEventLimiter
 {
 public:
 	static constexpr int MAX_SLOTS = 64;
-	// A client has 512 voices, so a budget above this means nothing; also bounds the per-slot state
+	// A client has 512 voices, so a budget above this means nothing; also bounds the per-slot state (a start is at least
+	// one voice, so there are never more live starts than this)
 	static constexpr int MAX_BUDGET = 510;
+	// Most voices one start is assumed to use
+	static constexpr float MAX_VOICES_PER_START = 64.0f;
 	// A hash that already holds this many live units counts as being spammed
 	static constexpr int SPAM_UNITS = 4;
+	// Seconds of the budget the bucket holds: the burst a client may be sent after being idle (the bucket capacity is
+	// budget x this, in voice-seconds). Under a flood the starts are admitted at the refill rate, spread over the ticks
+	static constexpr double BURST_WINDOW = 0.25;
 
 	CSoundEventLimiter();
 
 	// Returns true when the start is admitted for this client (and charges it), false when it should be removed from the
-	// client's recipients. now and hold are in seconds, budget is clamped to 1..MAX_BUDGET, reserve to 0..1: the last
-	// reserve fraction of the budget is only available to hashes holding fewer than SPAM_UNITS live units.
-	bool Admit(int slot, uint32_t hash, double now, float hold, int budget, float reserve);
+	// client's recipients. now and hold are in seconds, budget (voices) is clamped to 1..MAX_BUDGET, voicesPerStart to
+	// 1..MAX_VOICES_PER_START, reserve to 0..1. A start is admitted when
+	//  - the bucket is above zero (it is refilled by the time since the previous call for this client, at `budget`
+	//    voice-seconds per second, up to budget x BURST_WINDOW; a client without state has it full),
+	//  - fewer than budget / voicesPerStart (at least 1) starts are live, and
+	//  - the hash is not being spammed: the last reserve fraction of that many live starts is only available to hashes
+	//    holding fewer than SPAM_UNITS live units.
+	// An admitted start takes voicesPerStart x hold out of the bucket, which may leave it below zero (a debt that the
+	// refill pays back before the next start), so a start that costs more than the capacity is still admitted.
+	// A start refused by the live cap or the reserve leaves at most its own cost in the bucket: otherwise the bucket would
+	// fill up while the live starts hold a flood back, and starts that were admitted together (and so expire together) would
+	// be replaced all at once in one tick. All arguments are read on every call, a change applies at once.
+	bool Admit(int slot, uint32_t hash, double now, float hold, int budget, float voicesPerStart, float reserve);
 
 	// Forget everything about one slot / all slots
 	void Reset(int slot);
@@ -73,6 +92,9 @@ private:
 	{
 		std::vector<Expiry_t> m_Heap; // min-heap on m_flExpire
 		CountTable_t m_Counts;
+		bool m_bBucketUsed = false; // false: the bucket is full whatever its capacity is
+		double m_flBucket = 0.0;	// voice-seconds, below zero while paying back a start that cost more than was there
+		double m_flBucketTime = 0.0;
 	};
 
 	void Expire(Slot_t& slot, double now);

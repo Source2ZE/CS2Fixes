@@ -555,7 +555,8 @@ static void StopSound_PostEventAbstract_SosStartSoundEvent(const uint64* clients
 }
 
 CConVar<bool> g_cvarSoundEventLimitEnable("cs2f_soundevent_limit_enable", FCVAR_NONE, "Whether to limit how many soundevent starts the server sends each client, keeps the client's 512 voice pool from filling up (which breaks voice chat until the game restarts)", false);
-CConVar<int> g_cvarSoundEventLimitVoices("cs2f_soundevent_limit_voices", FCVAR_NONE, "Estimated voices each client may have in use from server-sent soundevent starts, the client has 510 usable voices shared with voice chat and sounds the server does not send as soundevents", 256, true, 1, true, CSoundEventLimiter::MAX_BUDGET);
+CConVar<int> g_cvarSoundEventLimitVoices("cs2f_soundevent_limit_voices", FCVAR_NONE, "Estimated voices each client may have in use from server-sent soundevent starts (live starts x cs2f_soundevent_limit_voices_per_start), the client has 510 usable voices shared with voice chat and sounds the server does not send as soundevents", 256, true, 1, true, CSoundEventLimiter::MAX_BUDGET);
+CConVar<float> g_cvarSoundEventLimitVoicesPerStart("cs2f_soundevent_limit_voices_per_start", FCVAR_NONE, "Voices one soundevent start is assumed to use on the client (stock footsteps use 2, landings 4), cs2f_soundevent_limit_voices divided by this is how many starts may be live at once and how fast they are admitted", 2.0f, true, 1.0f, true, CSoundEventLimiter::MAX_VOICES_PER_START);
 CConVar<float> g_cvarSoundEventLimitHoldTime("cs2f_soundevent_limit_hold_time", FCVAR_NONE, "Seconds one soundevent start is assumed to keep a voice in use when the soundevent has no duration of its own", 1.0f, true, 0.05f, false, 0.0f);
 CConVar<float> g_cvarSoundEventLimitMaxHoldTime("cs2f_soundevent_limit_max_hold_time", FCVAR_NONE, "Longest seconds one soundevent start is counted for when the soundevent has a duration, the duration is one pass of the sound and stops are not tracked, so a long music or ambient soundevent must not hold a voice for minutes", 10.0f, true, 0.25f, false, 0.0f);
 CConVar<float> g_cvarSoundEventLimitReserve("cs2f_soundevent_limit_reserve", FCVAR_NONE, "Fraction of the voice budget kept for soundevents that are not being spammed, a soundevent already holding 4 or more voices is refused once the rest is used", 0.25f, true, 0.0f, true, 1.0f);
@@ -684,6 +685,7 @@ static void SoundEventLimit_PostEventAbstract_SosStartSoundEvent(int nClientCoun
 
 	const float hold = bBudget ? MAX(GetSoundEventHoldTime(hash), 0.05f) : 1.0f;
 	const int budget = bBudget ? std::clamp(g_cvarSoundEventLimitVoices.Get(), 1, CSoundEventLimiter::MAX_BUDGET) : 1;
+	const float voicesPerStart = bBudget ? std::clamp(g_cvarSoundEventLimitVoicesPerStart.Get(), 1.0f, CSoundEventLimiter::MAX_VOICES_PER_START) : 1.0f;
 	const float reserve = bBudget ? std::clamp(g_cvarSoundEventLimitReserve.Get(), 0.0f, 1.0f) : 0.0f;
 
 	// nClientCount is an upper bound for the slots in the mask, not their number
@@ -710,7 +712,7 @@ static void SoundEventLimit_PostEventAbstract_SosStartSoundEvent(int nClientCoun
 			stats.m_uDroppedThrottle++;
 			stats.m_uLastDropped = hash;
 		}
-		else if (bBudget && !g_SoundEventLimiter.Admit(i, hash, now, hold, budget, reserve))
+		else if (bBudget && !g_SoundEventLimiter.Admit(i, hash, now, hold, budget, voicesPerStart, reserve))
 		{
 			*pMask &= ~bit;
 			stats.m_uDroppedBudget++;

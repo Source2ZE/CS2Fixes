@@ -117,7 +117,7 @@ void CSoundEventLimiter::Expire(Slot_t& slot, double now)
 	}
 }
 
-bool CSoundEventLimiter::Admit(int slotIndex, uint32_t hash, double now, float hold, int budget, float reserve)
+bool CSoundEventLimiter::Admit(int slotIndex, uint32_t hash, double now, float hold, int budget, float voicesPerStart, float reserve)
 {
 	if (slotIndex < 0 || slotIndex >= MAX_SLOTS)
 		return true;
@@ -125,21 +125,55 @@ bool CSoundEventLimiter::Admit(int slotIndex, uint32_t hash, double now, float h
 	Slot_t& slot = m_Slots[slotIndex];
 
 	budget = std::clamp(budget, 1, MAX_BUDGET);
+	voicesPerStart = std::clamp(voicesPerStart, 1.0f, MAX_VOICES_PER_START);
 	reserve = std::clamp(reserve, 0.0f, 1.0f);
 
 	Expire(slot, now);
 
-	int iLive = (int)slot.m_Heap.size();
-	bool bAdmit = iLive < budget;
+	// Live starts that fit the budget, at least one. voicesPerStart >= 1, so never above MAX_BUDGET
+	const int iMaxLive = std::clamp((int)((float)budget / voicesPerStart), 1, MAX_BUDGET);
 
-	if (bAdmit && reserve > 0.0f && (float)iLive >= (float)budget * (1.0f - reserve))
+	// Refill: `budget` voice-seconds per second, never more than the capacity (which follows the budget at once). A clock
+	// that went backwards refills nothing
+	const double flCapacity = (double)budget * BURST_WINDOW;
+
+	if (!slot.m_bBucketUsed)
+	{
+		slot.m_bBucketUsed = true;
+		slot.m_flBucket = flCapacity;
+		slot.m_flBucketTime = now;
+	}
+	else
+	{
+		const double flElapsed = std::max(now - slot.m_flBucketTime, 0.0);
+		slot.m_flBucket = std::min(slot.m_flBucket + flElapsed * (double)budget, flCapacity);
+		slot.m_flBucketTime = std::max(now, slot.m_flBucketTime);
+	}
+
+	if (slot.m_flBucket <= 0.0)
+		return false;
+
+	const double flHold = std::max((double)hold, 0.0);
+	const double flCost = (double)voicesPerStart * flHold;
+
+	int iLive = (int)slot.m_Heap.size();
+	bool bAdmit = iLive < iMaxLive;
+
+	if (bAdmit && reserve > 0.0f && (float)iLive >= (float)iMaxLive * (1.0f - reserve))
 		bAdmit = slot.m_Counts.Get(hash) < SPAM_UNITS;
 
 	if (!bAdmit)
+	{
+		// While the live starts hold a flood back the bucket must not fill up behind them: when starts that were admitted
+		// together expire together, the whole capacity would be admitted in one tick again. A refused start leaves at most
+		// its own cost in the bucket, so the starts that expire are replaced a few per tick
+		slot.m_flBucket = std::min(slot.m_flBucket, flCost);
 		return false;
+	}
 
+	slot.m_flBucket -= flCost;
 	slot.m_Counts.Increment(hash);
-	slot.m_Heap.push_back({now + std::max((double)hold, 0.0), hash});
+	slot.m_Heap.push_back({now + flHold, hash});
 	std::push_heap(slot.m_Heap.begin(), slot.m_Heap.end(), ExpiresLater);
 	return true;
 }
@@ -152,6 +186,7 @@ void CSoundEventLimiter::Reset(int slotIndex)
 	Slot_t& slot = m_Slots[slotIndex];
 	slot.m_Heap.clear();
 	slot.m_Counts.Clear();
+	slot.m_bBucketUsed = false;
 }
 
 void CSoundEventLimiter::ResetAll()
