@@ -54,6 +54,7 @@
 #include "networkstringtabledefs.h"
 #include "panoramavote.h"
 #include "playermanager.h"
+#include "soundeventinfo.h"
 #include "soundeventlimiter.h"
 #include "tier0/icvar.h"
 #include "tier0/splitstring.h"
@@ -555,19 +556,30 @@ static void StopSound_PostEventAbstract_SosStartSoundEvent(const uint64* clients
 
 CConVar<bool> g_cvarSoundEventLimitEnable("cs2f_soundevent_limit_enable", FCVAR_NONE, "Whether to limit how many soundevent starts the server sends each client, keeps the client's 512 voice pool from filling up (which breaks voice chat until the game restarts)", false);
 CConVar<int> g_cvarSoundEventLimitVoices("cs2f_soundevent_limit_voices", FCVAR_NONE, "Estimated voices each client may have in use from server-sent soundevent starts, the client has 510 usable voices shared with voice chat and sounds the server does not send as soundevents", 256, true, 1, true, CSoundEventLimiter::MAX_BUDGET);
-CConVar<float> g_cvarSoundEventLimitHoldTime("cs2f_soundevent_limit_hold_time", FCVAR_NONE, "Seconds one soundevent start is assumed to keep a voice in use", 1.0f, true, 0.05f, false, 0.0f);
+CConVar<float> g_cvarSoundEventLimitHoldTime("cs2f_soundevent_limit_hold_time", FCVAR_NONE, "Seconds one soundevent start is assumed to keep a voice in use when the soundevent has no duration of its own", 1.0f, true, 0.05f, false, 0.0f);
+CConVar<float> g_cvarSoundEventLimitMaxHoldTime("cs2f_soundevent_limit_max_hold_time", FCVAR_NONE, "Longest seconds one soundevent start is counted for when the soundevent has a duration, the duration is one pass of the sound and stops are not tracked, so a long music or ambient soundevent must not hold a voice for minutes", 10.0f, true, 0.25f, false, 0.0f);
 CConVar<float> g_cvarSoundEventLimitReserve("cs2f_soundevent_limit_reserve", FCVAR_NONE, "Fraction of the voice budget kept for soundevents that are not being spammed, a soundevent already holding 4 or more voices is refused once the rest is used", 0.25f, true, 0.0f, true, 1.0f);
-CConVar<bool> g_cvarSoundEventLimitDebug("cs2f_soundevent_limit_debug", FCVAR_NONE, "Whether to print (at most once per second per player) how many soundevent starts were sent, and how many were dropped by the limiter and by the throttle", false);
+CConVar<bool> g_cvarSoundEventLimitDebug("cs2f_soundevent_limit_debug", FCVAR_NONE, "Whether to print (at most once per second per player) how many soundevent starts were sent, how many were dropped by the limiter and by the throttle, and which soundevent was dropped last", false);
 CConVar<bool> g_cvarSoundEventThrottleEnable("cs2f_soundevent_throttle_enable", FCVAR_NONE, "Whether to limit how often the same soundevent is started for each client, independent of cs2f_soundevent_limit_enable", false);
 CConVar<int> g_cvarSoundEventThrottleMax("cs2f_soundevent_throttle_max", FCVAR_NONE, "How many starts of the same soundevent a client is sent per cs2f_soundevent_throttle_window, the rest of them are dropped", 8, true, 1, false, 0);
 CConVar<float> g_cvarSoundEventThrottleWindow("cs2f_soundevent_throttle_window", FCVAR_NONE, "Seconds in which a client is sent at most cs2f_soundevent_throttle_max starts of the same soundevent", 0.5f, true, 0.05f, false, 0.0f);
 
 static CSoundEventStats s_SoundEventStats[CSoundEventLimiter::MAX_SLOTS];
 
-// How long one start of this soundevent is assumed to keep a voice in use
+// Shortest time one start with a known duration is counted for
+static constexpr float SOUNDEVENT_MIN_HOLD_TIME = 0.25f;
+
+// How long one start of this soundevent is assumed to keep a voice in use: the duration of one pass of the sound when the
+// sound system declares one (clamped), cs2f_soundevent_limit_hold_time otherwise. Only the sound system's value is cached,
+// the convars are applied on every use
 static float GetSoundEventHoldTime(uint32 soundEventHash)
 {
-	return g_cvarSoundEventLimitHoldTime.Get();
+	const float flDuration = SoundEventInfo_GetDuration(soundEventHash);
+
+	if (flDuration <= 0.0f)
+		return g_cvarSoundEventLimitHoldTime.Get();
+
+	return std::clamp(flDuration, SOUNDEVENT_MIN_HOLD_TIME, MAX(g_cvarSoundEventLimitMaxHoldTime.Get(), SOUNDEVENT_MIN_HOLD_TIME));
 }
 
 // Forgets the soundevent limiter's state of one client, call when they disconnect
@@ -580,11 +592,13 @@ void SoundEventLimit_ResetSlot(int slot)
 		s_SoundEventStats[slot] = CSoundEventStats();
 }
 
-// Forgets the soundevent limiter's state of every client, call on map change
+// Forgets the soundevent limiter's state of every client and what was cached about soundevents, call on map change
 void SoundEventLimit_ResetAll()
 {
 	for (int i = 0; i < CSoundEventLimiter::MAX_SLOTS; i++)
 		SoundEventLimit_ResetSlot(i);
+
+	SoundEventInfo_Reset();
 }
 
 // The debug line: at most once per second per client, and only when starts were dropped since the previous one
@@ -595,8 +609,18 @@ static void SoundEventLimit_PrintStats(int slot, double now)
 	if (!s_SoundEventStats[slot].Take(now, taken))
 		return;
 
+	// The name of the soundevent dropped last, its hash in hex when the sound system does not know it
+	char szHash[16];
+	const char* pName = SoundEventInfo_GetName(taken.m_uLastDropped);
+
+	if (!pName)
+	{
+		V_snprintf(szHash, sizeof(szHash), "0x%08x", taken.m_uLastDropped);
+		pName = szHash;
+	}
+
 	CCSPlayerController* pController = CCSPlayerController::FromSlot(slot);
-	Message("Soundevent limiter: %s (slot %d) %u starts sent, dropped in the last second: %u by the limiter, %u by the throttle, last dropped: 0x%08x\n", pController ? pController->GetPlayerName() : "unknown", slot, taken.m_uSent, taken.m_uDroppedBudget, taken.m_uDroppedThrottle, taken.m_uLastDropped);
+	Message("Soundevent limiter: %s (slot %d) %u starts sent, dropped in the last second: %u by the limiter, %u by the throttle, last dropped: %s\n", pController ? pController->GetPlayerName() : "unknown", slot, taken.m_uSent, taken.m_uDroppedBudget, taken.m_uDroppedThrottle, pName);
 }
 
 // Removes clients that are over the throttle or whose voice budget is used up from the recipients of this start

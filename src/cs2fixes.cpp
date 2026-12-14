@@ -49,6 +49,7 @@
 #include "patches.h"
 #include "playermanager.h"
 #include "schemasystem/schemasystem.h"
+#include "soundeventinfo.h"
 #include "tier0/icvar.h"
 #include "user_preferences.h"
 #include "virtual_hooks.h"
@@ -101,6 +102,10 @@ bool CS2Fixes::Load(PluginId id, ISmmAPI* ismm, char* error, size_t maxlen, bool
 	GET_V_IFACE_ANY(GetEngineFactory, g_pGameTypes, IGameTypes, GAMETYPES_INTERFACE_VERSION);
 	GET_V_IFACE_ANY(GetFileSystemFactory, g_pFullFileSystem, IFileSystem, FILESYSTEM_INTERFACE_VERSION);
 	GET_V_IFACE_ANY(GetEngineFactory, g_pNetworkStringTableServer, INetworkStringTableContainer, INTERFACENAME_NETWORKSTRINGTABLESERVER);
+
+	// Optional, only used to read soundevent names and durations for the soundevent limiters. Unlike the lookups above,
+	// a missing interface (or another version, it asks for the exact one) does not stop the plugin from loading
+	SoundEventInfo_Init(ismm->GetEngineFactory());
 
 	// Required to get the IMetamodListener events
 	g_SMAPI->AddListener(this, this);

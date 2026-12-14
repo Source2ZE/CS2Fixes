@@ -59,6 +59,7 @@ for sdk_target in MMSPlugin.sdk_targets:
     'src/buttonwatch.cpp',
     'src/topdefender.cpp',
     'src/idlemanager.cpp',
+    'src/soundeventinfo.cpp',
     'src/soundeventlimiter.cpp',
     'src/cvarwhitelist.cpp',
     'src/cfgparser.cpp',
