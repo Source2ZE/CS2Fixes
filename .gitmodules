@@ -1,7 +1,7 @@
 [submodule "sdk"]
 	path = sdk
-	url = https://github.com/alliedmodders/s2sdk.git
-	branch = cs2
+	url = https://github.com/personcopperfine/s2sdk.git
+	branch = soundevent-limit
 [submodule "hl2sdk-manifests"]
 	path = hl2sdk-manifests
 	url = https://github.com/alliedmodders/hl2sdk-manifests
