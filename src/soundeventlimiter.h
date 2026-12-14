@@ -19,6 +19,7 @@
 
 #pragma once
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 // Estimates how many playback voices each client has in use from the soundevent starts the server sent it
@@ -81,6 +82,40 @@ private:
 
 extern CSoundEventLimiter g_SoundEventLimiter;
 
+// Per client and per soundevent token bucket: a client is sent at most `max` starts of the same soundevent per `window`
+// seconds (a burst of `max` is admitted from a full bucket, then `max` more every window), the rest is refused.
+// Independent from CSoundEventLimiter, which budgets all soundevents together.
+// Plain C++, no engine types: the caller passes the player slot, the soundevent hash and the current time.
+class CSoundEventThrottle
+{
+public:
+	static constexpr int MAX_SLOTS = CSoundEventLimiter::MAX_SLOTS;
+	// Distinct soundevents tracked per client. Far above what a map uses, only bounds the memory (and the work of one purge)
+	static constexpr size_t MAX_HASHES = 4096;
+
+	CSoundEventThrottle();
+
+	// Returns true when the start is admitted for this client (and takes a token), false when it should be removed from
+	// the client's recipients. now and window are in seconds, max is the bucket capacity (at least 1) and window at least
+	// 0.05: both are read on every call, so a change applies at once
+	bool Admit(int slot, uint32_t hash, double now, int max, float window);
+
+	// Forget everything about one slot / all slots
+	void Reset(int slot);
+	void ResetAll();
+
+private:
+	struct Bucket_t
+	{
+		double m_flTokens;
+		double m_flLastRefill;
+	};
+
+	std::unordered_map<uint32_t, Bucket_t> m_Slots[MAX_SLOTS];
+};
+
+extern CSoundEventThrottle g_SoundEventThrottle;
+
 // What the debug line reports about one client since the previous line: the starts sent and the starts dropped by each
 // mechanism. Plain counters, counted whether or not the debug line is on so that it can be switched on at any time
 struct CSoundEventStats
@@ -90,10 +125,11 @@ struct CSoundEventStats
 
 	uint32_t m_uSent = 0;
 	uint32_t m_uDroppedBudget = 0;
+	uint32_t m_uDroppedThrottle = 0;
 	uint32_t m_uLastDropped = 0; // hash of the start dropped last, only meaningful while something was dropped
 	double m_flWindowStart = 0.0;
 
-	uint32_t Dropped() const { return m_uDroppedBudget; }
+	uint32_t Dropped() const { return m_uDroppedBudget + m_uDroppedThrottle; }
 
 	// Ends the window and hands out its counts when at least a second has passed since the previous one, otherwise returns
 	// false and does nothing. Returns true only when something was dropped in the window and the counts are not stale: when

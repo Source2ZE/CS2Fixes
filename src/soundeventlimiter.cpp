@@ -160,6 +160,66 @@ void CSoundEventLimiter::ResetAll()
 		Reset(i);
 }
 
+CSoundEventThrottle g_SoundEventThrottle;
+
+CSoundEventThrottle::CSoundEventThrottle()
+{
+	for (auto& buckets : m_Slots)
+		buckets.reserve(256);
+}
+
+bool CSoundEventThrottle::Admit(int slotIndex, uint32_t hash, double now, int max, float window)
+{
+	if (slotIndex < 0 || slotIndex >= MAX_SLOTS)
+		return true;
+
+	auto& buckets = m_Slots[slotIndex];
+
+	max = std::max(max, 1);
+	window = std::max(window, 0.05f);
+
+	auto it = buckets.find(hash);
+
+	if (it == buckets.end())
+	{
+		// Bounds the memory, whatever a map sends. Forgetting a bucket only gives its soundevent a full one again
+		if (buckets.size() >= MAX_HASHES)
+			buckets.clear();
+
+		// A new soundevent starts with a full bucket, this start takes one token
+		buckets[hash] = {(double)max - 1.0, now};
+		return true;
+	}
+
+	Bucket_t& bucket = it->second;
+
+	// max tokens per window, never more than max stored. A clock that went backwards refills nothing
+	const double flElapsed = std::max(now - bucket.m_flLastRefill, 0.0);
+	bucket.m_flTokens = std::min(bucket.m_flTokens + flElapsed * ((double)max / (double)window), (double)max);
+	bucket.m_flLastRefill = std::max(now, bucket.m_flLastRefill);
+
+	if (bucket.m_flTokens < 1.0)
+		return false;
+
+	bucket.m_flTokens -= 1.0;
+	return true;
+}
+
+void CSoundEventThrottle::Reset(int slotIndex)
+{
+	if (slotIndex < 0 || slotIndex >= MAX_SLOTS)
+		return;
+
+	// Keeps the allocated buckets, a slot is reused by the next player
+	m_Slots[slotIndex].clear();
+}
+
+void CSoundEventThrottle::ResetAll()
+{
+	for (int i = 0; i < MAX_SLOTS; i++)
+		Reset(i);
+}
+
 bool CSoundEventStats::Take(double now, CSoundEventStats& out)
 {
 	if (now - m_flWindowStart < 1.0)
