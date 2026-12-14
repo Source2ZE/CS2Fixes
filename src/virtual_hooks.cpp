@@ -18,6 +18,7 @@
  */
 
 #include "virtual_hooks.h"
+#include <algorithm>
 #include "adminsystem.h"
 #include "cfgparser.h"
 #include "commands.h"
@@ -53,6 +54,7 @@
 #include "networkstringtabledefs.h"
 #include "panoramavote.h"
 #include "playermanager.h"
+#include "soundeventlimiter.h"
 #include "tier0/icvar.h"
 #include "tier0/splitstring.h"
 #include "tier0/vprof.h"
@@ -249,6 +251,8 @@ KHook::Return<void> Hook_ClientActive_Post(IServerGameClients* pThis, CPlayerSlo
 KHook::Return<void> Hook_ClientDisconnect_Post(IServerGameClients* pThis, CPlayerSlot slot, ENetworkDisconnectionReason reason, const char* pszName, uint64 xuid, const char* pszNetworkID)
 {
 	Message("Hook_ClientDisconnect(%d, %d, \"%s\", %lli)\n", slot, reason, pszName, xuid);
+
+	SoundEventLimit_ResetSlot(slot.Get());
 
 	CCSPlayerController* player = CCSPlayerController::FromSlot(slot);
 
@@ -488,6 +492,149 @@ void SayChatMessageWithTimer(CUserMessageSayText* pMsg)
 CConVar<bool> g_cvarEnableTriggerTimer("cs2f_trigger_timer_enable", FCVAR_NONE, "Whether to process countdown messages said by Console (e.g. Hold for 10 seconds) and append the round time where the countdown resolves", false);
 CConVar<bool> g_cvarBlockParticleMsgs("cs2f_block_particle_msgs", FCVAR_NONE, "Whether to block CUserMsg_ParticleManager messages to fix lag/crashes, experimental", false);
 
+// Filters out people using stop/silence sound from hearing the sound events they should not hear
+static void StopSound_PostEventAbstract_SosStartSoundEvent(const uint64* clients, const CMsgSosStartSoundEvent* msg)
+{
+	static std::set<uint32> soundEventHashes;
+
+	ExecuteOnce(
+		soundEventHashes.insert(GetSoundEventHash("Weapon_sg556.ZoomIn"));
+		soundEventHashes.insert(GetSoundEventHash("Weapon_sg556.ZoomOut"));
+		soundEventHashes.insert(GetSoundEventHash("Weapon_AUG.ZoomIn"));
+		soundEventHashes.insert(GetSoundEventHash("Weapon_AUG.ZoomOut"));
+		soundEventHashes.insert(GetSoundEventHash("Weapon_SSG08.Zoom"));
+		soundEventHashes.insert(GetSoundEventHash("Weapon_SSG08.ZoomOut"));
+		soundEventHashes.insert(GetSoundEventHash("Weapon_SCAR20.Zoom"));
+		soundEventHashes.insert(GetSoundEventHash("Weapon_SCAR20.ZoomOut"));
+		soundEventHashes.insert(GetSoundEventHash("Weapon_G3SG1.Zoom"));
+		soundEventHashes.insert(GetSoundEventHash("Weapon_G3SG1.ZoomOut"));
+		soundEventHashes.insert(GetSoundEventHash("Weapon_AWP.Zoom"));
+		soundEventHashes.insert(GetSoundEventHash("Weapon_AWP.ZoomOut"));
+		soundEventHashes.insert(GetSoundEventHash("Weapon_Revolver.Prepare"));
+		soundEventHashes.insert(GetSoundEventHash("Weapon.AutoSemiAutoSwitch")););
+
+	if (!soundEventHashes.contains(msg->soundevent_hash()))
+		return;
+
+	uint64 stopSoundMask = g_playerManager->GetStopSoundMask();
+	uint64 silenceSoundMask = g_playerManager->GetSilenceSoundMask();
+
+	if (!msg->has_source_entity_index())
+		return;
+
+	CBaseEntity* pSourceEntity = (CBaseEntity*)g_pEntitySystem->GetEntityInstance(CEntityIndex(msg->source_entity_index()));
+	int playerSlot = -1;
+
+	if (!pSourceEntity)
+		return;
+
+	if (pSourceEntity->IsPawn() && ((CCSPlayerPawn*)pSourceEntity)->GetController())
+	{
+		playerSlot = ((CCSPlayerPawn*)pSourceEntity)->GetController()->GetPlayerSlot();
+	}
+	else if (!V_strncasecmp(pSourceEntity->GetClassname(), "weapon_", 7))
+	{
+		CCSPlayerPawn* pPawn = (CCSPlayerPawn*)pSourceEntity->m_hOwnerEntity().Get();
+
+		if (pPawn && pPawn->IsPawn() && pPawn->GetController())
+			playerSlot = pPawn->GetController()->GetPlayerSlot();
+	}
+
+	// Remove player who triggered this sound from masks
+	// Because some of these sounds never get played locally (Zoom's, Knife Hit/Stab)
+	if (playerSlot != -1 && g_playerManager->IsPlayerUsingStopSound(playerSlot))
+		stopSoundMask &= ~((uint64)1 << playerSlot);
+
+	if (playerSlot != -1 && g_playerManager->IsPlayerUsingSilenceSound(playerSlot))
+		silenceSoundMask &= ~((uint64)1 << playerSlot);
+
+	// Filter out people using stop/silence sound from hearing this sound from other players
+	*(uint64*)clients &= ~stopSoundMask;
+	*(uint64*)clients &= ~silenceSoundMask;
+}
+
+CConVar<bool> g_cvarSoundEventLimitEnable("cs2f_soundevent_limit_enable", FCVAR_NONE, "Whether to limit how many soundevent starts the server sends each client, keeps the client's 512 voice pool from filling up (which breaks voice chat until the game restarts)", false);
+CConVar<int> g_cvarSoundEventLimitVoices("cs2f_soundevent_limit_voices", FCVAR_NONE, "Estimated voices each client may have in use from server-sent soundevent starts, the client has 510 usable voices shared with voice chat and sounds the server does not send as soundevents", 256, true, 1, true, CSoundEventLimiter::MAX_BUDGET);
+CConVar<float> g_cvarSoundEventLimitHoldTime("cs2f_soundevent_limit_hold_time", FCVAR_NONE, "Seconds one soundevent start is assumed to keep a voice in use", 1.0f, true, 0.05f, false, 0.0f);
+CConVar<float> g_cvarSoundEventLimitReserve("cs2f_soundevent_limit_reserve", FCVAR_NONE, "Fraction of the voice budget kept for soundevents that are not being spammed, a soundevent already holding 4 or more voices is refused once the rest is used", 0.25f, true, 0.0f, true, 1.0f);
+CConVar<bool> g_cvarSoundEventLimitDebug("cs2f_soundevent_limit_debug", FCVAR_NONE, "Whether to print (at most once per second per player) how many soundevent starts were sent and dropped by the limiter", false);
+
+static CSoundEventStats s_SoundEventStats[CSoundEventLimiter::MAX_SLOTS];
+
+// How long one start of this soundevent is assumed to keep a voice in use
+static float GetSoundEventHoldTime(uint32 soundEventHash)
+{
+	return g_cvarSoundEventLimitHoldTime.Get();
+}
+
+// Forgets the soundevent limiter's state of one client, call when they disconnect
+void SoundEventLimit_ResetSlot(int slot)
+{
+	g_SoundEventLimiter.Reset(slot);
+
+	if (slot >= 0 && slot < CSoundEventLimiter::MAX_SLOTS)
+		s_SoundEventStats[slot] = CSoundEventStats();
+}
+
+// Forgets the soundevent limiter's state of every client, call on map change
+void SoundEventLimit_ResetAll()
+{
+	for (int i = 0; i < CSoundEventLimiter::MAX_SLOTS; i++)
+		SoundEventLimit_ResetSlot(i);
+}
+
+// The debug line: at most once per second per client, and only when starts were dropped since the previous one
+static void SoundEventLimit_PrintStats(int slot, double now)
+{
+	CSoundEventStats taken;
+
+	if (!s_SoundEventStats[slot].Take(now, taken))
+		return;
+
+	CCSPlayerController* pController = CCSPlayerController::FromSlot(slot);
+	Message("Soundevent limiter: %s (slot %d) %u starts sent, %u dropped in the last second, last dropped: 0x%08x\n", pController ? pController->GetPlayerName() : "unknown", slot, taken.m_uSent, taken.m_uDroppedBudget, taken.m_uLastDropped);
+}
+
+// Removes clients whose voice budget is used up from the recipients of this start
+static void SoundEventLimit_PostEventAbstract_SosStartSoundEvent(int nClientCount, const uint64* clients, const CMsgSosStartSoundEvent* msg)
+{
+	uint64* pMask = (uint64*)clients;
+
+	// A negative count makes the engine ignore the mask and send to everyone, nothing to filter then
+	if (nClientCount < 0 || *pMask == 0)
+		return;
+
+	const uint32 hash = msg->soundevent_hash();
+	const double now = Plat_FloatTime();
+	const float hold = MAX(GetSoundEventHoldTime(hash), 0.05f);
+	const int budget = std::clamp(g_cvarSoundEventLimitVoices.Get(), 1, CSoundEventLimiter::MAX_BUDGET);
+	const float reserve = std::clamp(g_cvarSoundEventLimitReserve.Get(), 0.0f, 1.0f);
+	const bool bDebug = g_cvarSoundEventLimitDebug.Get();
+
+	// nClientCount is an upper bound for the slots in the mask, not their number
+	for (int i = 0; i < MIN(nClientCount, CSoundEventLimiter::MAX_SLOTS); i++)
+	{
+		if (!(*pMask & ((uint64)1 << i)))
+			continue;
+
+		CSoundEventStats& stats = s_SoundEventStats[i];
+
+		if (g_SoundEventLimiter.Admit(i, hash, now, hold, budget, reserve))
+		{
+			stats.m_uSent++;
+		}
+		else
+		{
+			*pMask &= ~((uint64)1 << i);
+			stats.m_uDroppedBudget++;
+			stats.m_uLastDropped = hash;
+		}
+
+		if (bDebug)
+			SoundEventLimit_PrintStats(i, now);
+	}
+}
+
 KHook::Return<void> Hook_PostEventAbstract(IGameEventSystem* pThis, CSplitScreenSlot nSlot, bool bLocalOnly, int nClientCount, const uint64* clients,
 										   NetMessageInfo_t* pEvent, const CNetMessage* pData, unsigned long nSize, NetChannelBufType_t bufType)
 {
@@ -551,64 +698,11 @@ KHook::Return<void> Hook_PostEventAbstract(IGameEventSystem* pThis, CSplitScreen
 			ZR_PostEventAbstract_SosStartSoundEvent(clients, msg);
 
 		if (g_cvarEnableStopSound.Get())
-		{
-			static std::set<uint32> soundEventHashes;
+			StopSound_PostEventAbstract_SosStartSoundEvent(clients, msg);
 
-			ExecuteOnce(
-				soundEventHashes.insert(GetSoundEventHash("Weapon_sg556.ZoomIn"));
-				soundEventHashes.insert(GetSoundEventHash("Weapon_sg556.ZoomOut"));
-				soundEventHashes.insert(GetSoundEventHash("Weapon_AUG.ZoomIn"));
-				soundEventHashes.insert(GetSoundEventHash("Weapon_AUG.ZoomOut"));
-				soundEventHashes.insert(GetSoundEventHash("Weapon_SSG08.Zoom"));
-				soundEventHashes.insert(GetSoundEventHash("Weapon_SSG08.ZoomOut"));
-				soundEventHashes.insert(GetSoundEventHash("Weapon_SCAR20.Zoom"));
-				soundEventHashes.insert(GetSoundEventHash("Weapon_SCAR20.ZoomOut"));
-				soundEventHashes.insert(GetSoundEventHash("Weapon_G3SG1.Zoom"));
-				soundEventHashes.insert(GetSoundEventHash("Weapon_G3SG1.ZoomOut"));
-				soundEventHashes.insert(GetSoundEventHash("Weapon_AWP.Zoom"));
-				soundEventHashes.insert(GetSoundEventHash("Weapon_AWP.ZoomOut"));
-				soundEventHashes.insert(GetSoundEventHash("Weapon_Revolver.Prepare"));
-				soundEventHashes.insert(GetSoundEventHash("Weapon.AutoSemiAutoSwitch")););
-
-			if (!soundEventHashes.contains(msg->soundevent_hash()))
-				return {KHook::Action::Ignore};
-
-			uint64 stopSoundMask = g_playerManager->GetStopSoundMask();
-			uint64 silenceSoundMask = g_playerManager->GetSilenceSoundMask();
-
-			if (!msg->has_source_entity_index())
-				return {KHook::Action::Ignore};
-
-			CBaseEntity* pSourceEntity = (CBaseEntity*)g_pEntitySystem->GetEntityInstance(CEntityIndex(msg->source_entity_index()));
-			int playerSlot = -1;
-
-			if (!pSourceEntity)
-				return {KHook::Action::Ignore};
-
-			if (pSourceEntity->IsPawn() && ((CCSPlayerPawn*)pSourceEntity)->GetController())
-			{
-				playerSlot = ((CCSPlayerPawn*)pSourceEntity)->GetController()->GetPlayerSlot();
-			}
-			else if (!V_strncasecmp(pSourceEntity->GetClassname(), "weapon_", 7))
-			{
-				CCSPlayerPawn* pPawn = (CCSPlayerPawn*)pSourceEntity->m_hOwnerEntity().Get();
-
-				if (pPawn && pPawn->IsPawn() && pPawn->GetController())
-					playerSlot = pPawn->GetController()->GetPlayerSlot();
-			}
-
-			// Remove player who triggered this sound from masks
-			// Because some of these sounds never get played locally (Zoom's, Knife Hit/Stab)
-			if (playerSlot != -1 && g_playerManager->IsPlayerUsingStopSound(playerSlot))
-				stopSoundMask &= ~((uint64)1 << playerSlot);
-
-			if (playerSlot != -1 && g_playerManager->IsPlayerUsingSilenceSound(playerSlot))
-				silenceSoundMask &= ~((uint64)1 << playerSlot);
-
-			// Filter out people using stop/silence sound from hearing this sound from other players
-			*(uint64*)clients &= ~stopSoundMask;
-			*(uint64*)clients &= ~silenceSoundMask;
-		}
+		// Must stay last: only charge clients for starts they would really receive
+		if (g_cvarSoundEventLimitEnable.Get())
+			SoundEventLimit_PostEventAbstract_SosStartSoundEvent(nClientCount, clients, msg);
 	}
 	else if (pEvent->m_MessageId == UM_SayText)
 	{

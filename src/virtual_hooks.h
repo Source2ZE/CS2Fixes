@@ -47,6 +47,10 @@ class IVEngineServer2;
 void InitVirtualHooks();
 void RemoveVirtualHooks();
 
+// Forget the soundevent limiter's state of one client (on disconnect) / of every client (on map change)
+void SoundEventLimit_ResetSlot(int slot);
+void SoundEventLimit_ResetAll();
+
 KHook::Return<void> Hook_GameFrame_Post(IServerGameDLL* pThis, bool simulating, bool bFirstTick, bool bLastTick);
 KHook::Return<void> Hook_GameServerSteamAPIActivated(IServerGameDLL* pThis);
 KHook::Return<void> Hook_ApplyGameSettings(IServerGameDLL* pThis, KeyValues* pKV);

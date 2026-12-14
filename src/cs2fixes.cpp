@@ -374,6 +374,8 @@ void CS2Fixes::OnLevelInit(char const* pMapName,
 
 	CCSPlayer_ItemServices::ResetAwsProcessing();
 
+	SoundEventLimit_ResetAll();
+
 	EntityHandler_OnLevelInit();
 
 	if (g_cvarEnableEntWatch.Get())
@@ -393,6 +395,8 @@ void CS2Fixes::OnLevelShutdown()
 		g_pMapVoteSystem->OnLevelShutdown();
 
 	CCSCustomHudLayout::ClearCallbacks();
+
+	SoundEventLimit_ResetAll();
 }
 
 bool CS2Fixes::Pause(char* error, size_t maxlen)
