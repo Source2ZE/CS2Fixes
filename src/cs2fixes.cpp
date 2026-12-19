@@ -170,6 +170,12 @@ bool CS2Fixes::Load(PluginId id, ISmmAPI* ismm, char* error, size_t maxlen, bool
 		return 0.5f;
 	});
 
+	// Keep teammates hidden by hide moving on the radar
+	CTimer::Create(0.5f, TIMERFLAG_NONE, []() {
+		g_playerManager->SendHiddenTeammatesRadar();
+		return 0.5f;
+	});
+
 	// Check for the expiration of infractions like mutes or gags
 	CTimer::Create(30.0f, TIMERFLAG_NONE, []() {
 		g_playerManager->CheckInfractions();
