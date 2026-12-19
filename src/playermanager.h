@@ -438,7 +438,6 @@ public:
 	void CheckInfractions();
 	void FlashLightThink();
 	void CheckHideDistances();
-	void SendHiddenTeammatesRadar();
 	void SetupInfiniteAmmo();
 	CPlayerSlot GetSlotFromUserId(uint16 userid);
 	ZEPlayer* GetPlayerFromUserId(uint16 userid);

@@ -1058,6 +1058,12 @@ void CPlayerManager::CheckHideDistances()
 
 	VPROF("CPlayerManager::CheckHideDistances");
 
+	// The game lists a teammate on the radar (CCSUsrMsg_ProcessSpottedEntityUpdate) only while it is outside the recipient's
+	// PVS; inside it, the radar follows the networked pawn. A teammate hidden nearby is inside the PVS but not networked,
+	// so its icon would stay where it was hidden. Send those positions ourselves. Enemies are never sent, so the game's
+	// spotting rules stay in charge of them.
+	NetMessageInfo_t* pRadarMsg = g_cvarEnableHide.Get() && g_cvarHideUpdateTeammateRadar.Get() ? g_pNetworkMessages->FindNetworkMessagePartial("ProcessSpottedEntityUpdate") : nullptr;
+
 	for (int i = 0; i < GetGlobals()->maxClients; i++)
 	{
 		auto player = GetPlayer(i);
@@ -1083,6 +1089,7 @@ void CPlayerManager::CheckHideDistances()
 
 		auto vecPosition = pPawn->GetAbsOrigin();
 		int team = pController->m_iTeamNum;
+		CNetMessagePB<CCSUsrMsg_ProcessSpottedEntityUpdate>* pRadarData = nullptr;
 
 		for (int j = 0; j < GetGlobals()->maxClients; j++)
 		{
@@ -1096,8 +1103,42 @@ void CPlayerManager::CheckHideDistances()
 				auto pTargetPawn = pTargetController->GetPawn();
 
 				if (pTargetPawn && pTargetPawn->IsAlive() && (!g_cvarHideTeammatesOnly.Get() || pTargetController->m_iTeamNum == team))
-					player->SetTransmit(j, pTargetPawn->GetAbsOrigin().DistToSqr(vecPosition) <= hideDistance * hideDistance);
+				{
+					Vector vecTargetPosition = pTargetPawn->GetAbsOrigin();
+					bool bHide = vecTargetPosition.DistToSqr(vecPosition) <= hideDistance * hideDistance;
+
+					player->SetTransmit(j, bHide);
+
+					if (!bHide || !pRadarMsg || pTargetController->m_iTeamNum != team)
+						continue;
+
+					if (!pRadarData)
+					{
+						pRadarData = pRadarMsg->AllocateMessage()->ToPB<CCSUsrMsg_ProcessSpottedEntityUpdate>();
+						// false: a new update would clear the client's list of spotted entities the game sent
+						pRadarData->set_new_update(false);
+					}
+
+					// Same encoding as the game: class 1 is a player, the origin is sent divided by 4.
+					// The client finds the player by the controller's index as well as the pawn's. Using the controller's keeps the
+					// pawn out of the client's list of reported entities, which shows a dormant pawn as a visible enemy: a hidden
+					// teammate that turns into an enemy (infection) would otherwise appear on the radar until the game's next update.
+					auto pEntry = pRadarData->add_entity_updates();
+					pEntry->set_entity_idx(pTargetController->entindex());
+					pEntry->set_class_id(1);
+					pEntry->set_origin_x((int)(vecTargetPosition.x * 0.25f));
+					pEntry->set_origin_y((int)(vecTargetPosition.y * 0.25f));
+					pEntry->set_origin_z((int)(vecTargetPosition.z * 0.25f));
+					pEntry->set_angle_y((int)pTargetPawn->GetAbsRotation().y);
+				}
 			}
+		}
+
+		if (pRadarData)
+		{
+			CSingleRecipientFilter filter(i);
+			g_gameEventSystem->PostEventAbstract(-1, false, &filter, pRadarMsg, pRadarData, 0);
+			delete pRadarData;
 		}
 	}
 }
@@ -1945,94 +1986,4 @@ void CPlayerManager::FullUpdateAllClients()
 
 	for (auto pClient : *pClients)
 		pClient->m_nDeltaTick = -1;
-}
-
-// The game lists a teammate on the radar (CCSUsrMsg_ProcessSpottedEntityUpdate) only while it is outside the recipient's
-// PVS; inside it, the radar follows the networked pawn. A teammate hidden nearby is inside the PVS but not networked,
-// so its icon would stay where it was hidden. Send those positions ourselves. Enemies are never sent, so the game's
-// spotting rules stay in charge of them.
-void CPlayerManager::SendHiddenTeammatesRadar()
-{
-	if (!g_cvarEnableHide.Get() || !g_cvarHideUpdateTeammateRadar.Get() || !g_pEntitySystem || !GetGlobals())
-		return;
-
-	VPROF("CPlayerManager::SendHiddenTeammatesRadar");
-
-	NetMessageInfo_t* pNetMsg = g_pNetworkMessages->FindNetworkMessagePartial("ProcessSpottedEntityUpdate");
-
-	if (!pNetMsg)
-		return;
-
-	for (int i = 0; i < GetGlobals()->maxClients; i++)
-	{
-		ZEPlayer* pSelf = GetPlayer(i);
-
-		if (!pSelf || pSelf->IsFakeClient())
-			continue;
-
-		CCSPlayerController* pSelfController = CCSPlayerController::FromSlot(i);
-
-		if (!pSelfController || !pSelfController->IsConnected() || pSelfController->GetPawnState() == STATE_OBSERVER_MODE)
-			continue;
-
-		CNetMessagePB<CCSUsrMsg_ProcessSpottedEntityUpdate>* data = nullptr;
-
-		for (int j = 0; j < GetGlobals()->maxClients; j++)
-		{
-			if (j == i || !pSelf->ShouldBlockTransmit(j))
-				continue;
-
-			// Same rule as the CheckTransmit hook: leaders and item holders are never hidden
-			ZEPlayer* pOther = GetPlayer(j);
-
-			if (!pOther || pOther->IsLeader() || g_pEWHandler->FindItemInstanceByOwner(j, false, 0) != -1)
-				continue;
-
-			CCSPlayerController* pController = CCSPlayerController::FromSlot(j);
-
-			if (!pController || pController->m_iTeamNum != pSelfController->m_iTeamNum)
-				continue;
-
-			CCSPlayerPawn* pPawn = pController->GetPlayerPawn();
-
-			if (!pPawn || !pPawn->IsAlive())
-				continue;
-
-			if (!data)
-			{
-				data = pNetMsg->AllocateMessage()->ToPB<CCSUsrMsg_ProcessSpottedEntityUpdate>();
-				// false: a new update would clear the client's list of spotted entities the game sent
-				data->set_new_update(false);
-			}
-
-			// Same encoding as the game: class 1 is a player, the origin is sent divided by 4.
-			// The client finds the player by the controller's index as well as the pawn's. Using the controller's keeps the
-			// pawn out of the client's list of reported entities, which shows a dormant pawn as a visible enemy: a hidden
-			// teammate that turns into an enemy (infection) would otherwise appear on the radar until the game's next update.
-			Vector vecOrigin = pPawn->GetAbsOrigin();
-			auto pEntry = data->add_entity_updates();
-			pEntry->set_entity_idx(pController->entindex());
-			pEntry->set_class_id(1);
-			pEntry->set_origin_x((int)(vecOrigin.x * 0.25f));
-			pEntry->set_origin_y((int)(vecOrigin.y * 0.25f));
-			pEntry->set_origin_z((int)(vecOrigin.z * 0.25f));
-			pEntry->set_angle_y((int)pPawn->GetAbsRotation().y);
-
-			// The game sends at most 40 entries per message
-			if (data->entity_updates_size() == 40)
-			{
-				CSingleRecipientFilter filter(i);
-				g_gameEventSystem->PostEventAbstract(-1, false, &filter, pNetMsg, data, 0);
-				delete data;
-				data = nullptr;
-			}
-		}
-
-		if (data)
-		{
-			CSingleRecipientFilter filter(i);
-			g_gameEventSystem->PostEventAbstract(-1, false, &filter, pNetMsg, data, 0);
-			delete data;
-		}
-	}
 }
