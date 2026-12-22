@@ -21,6 +21,7 @@
 #include "commands.h"
 #include "ctimer.h"
 #include "entity/cgamerules.h"
+#include "map_votes.h"
 #include "playermanager.h"
 #include "tier0/convar.h"
 
@@ -562,6 +563,7 @@ void CVoteManager::ExtendMap(int iMinutes, bool bIncrementiExtends, bool bAllowE
 	if (bIncrementiExtends)
 	{
 		m_iExtends++;
+		g_pMapVoteSystem->UpdateExtendCooldown();
 
 		for (int i = 0; i < MAX_PLAYERS; i++)
 		{

@@ -41,6 +41,7 @@
 CMapVoteSystem* g_pMapVoteSystem = nullptr;
 
 CConVar<float> g_cvarVoteMapsCooldown("cs2f_vote_maps_cooldown", FCVAR_NONE, "Default number of hours until a map can be played again i.e. cooldown", 6.0f);
+CConVar<float> g_cvarVoteMapsCooldownExtend("cs2f_vote_maps_cooldown_extend", FCVAR_NONE, "Number of hours to add to a maps cooldown for each time it was extended", 0.0f);
 CConVar<float> g_cvarVoteMapsCooldownRng("cs2f_vote_maps_cooldown_rng", FCVAR_NONE, "Randomness range in both directions to apply to map cooldowns", 0.0f);
 CConVar<int> g_cvarVoteMaxNominations("cs2f_vote_max_nominations", FCVAR_NONE, "Number of nominations to include per vote, out of a maximum of 10", 10, true, 0, true, 10);
 CConVar<int> g_cvarVoteMaxMaps("cs2f_vote_max_maps", FCVAR_NONE, "Number of total maps to include per vote, including nominations, out of a maximum of 10", 10, true, 2, true, 10);
@@ -1189,7 +1190,7 @@ void CMapVoteSystem::OnLevelShutdown()
 	if (bApplyCooldowns)
 	{
 		// Put the map on cooldown as we transition to the next map
-		PutMapOnCooldown(GetCurrentMap()->GetName());
+		PutMapOnCooldown(GetCurrentMap()->GetName(), 0.0f, m_fExtendCooldown);
 	}
 
 	// Fully apply or discard pending group cooldowns
@@ -1217,6 +1218,7 @@ void CMapVoteSystem::OnLevelShutdown()
 	}
 
 	m_iSessionMaxPlayerCount = 0;
+	m_fExtendCooldown = 0.0f;
 }
 
 std::string CMapVoteSystem::ConvertFloatToString(float fValue, int precision)
@@ -1275,7 +1277,7 @@ std::string CMapVoteSystem::GetMapCooldownText(const char* pszMapName, bool bPlu
 	return response;
 }
 
-void CMapVoteSystem::PutMapOnCooldown(const char* pszMapName, float fCooldown)
+void CMapVoteSystem::PutMapOnCooldown(const char* pszMapName, float fCooldown, float fAdditionalCooldown)
 {
 	if (g_bDisableCooldowns)
 		return;
@@ -1301,6 +1303,8 @@ void CMapVoteSystem::PutMapOnCooldown(const char* pszMapName, float fCooldown)
 				fCooldown -= flRandomValue;
 		}
 	}
+
+	fCooldown += fAdditionalCooldown;
 
 	time_t timeCooldown = std::time(0) + (time_t)(fCooldown * 60 * 60);
 	std::shared_ptr<CCooldown> pCooldown = GetMapCooldown(pszMapName);
@@ -1415,6 +1419,11 @@ std::pair<int, std::shared_ptr<CMap>> CMapVoteSystem::GetMapInfoByIdentifiers(co
 	}
 
 	return {-1, nullptr};
+}
+
+void CMapVoteSystem::UpdateExtendCooldown()
+{
+	m_fExtendCooldown += g_cvarVoteMapsCooldownExtend.Get();
 }
 
 std::shared_ptr<CMapSystemWorkshopDetailsQuery> CMapSystemWorkshopDetailsQuery::Create(uint64 iWorkshopId, CCSPlayerController* pController, QueryCallback_t callbackSuccess)

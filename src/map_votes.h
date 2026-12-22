@@ -197,7 +197,7 @@ public:
 	std::shared_ptr<CGroup> GetGroupFromString(const char* pszName);
 	std::shared_ptr<CCooldown> GetMapCooldown(const char* pszMapName);
 	std::string GetMapCooldownText(const char* pszMapName, bool bPlural);
-	void PutMapOnCooldown(const char* pszMapName, float fCooldown = 0.0f);
+	void PutMapOnCooldown(const char* pszMapName, float fCooldown = 0.0f, float fAdditionalCooldown = 0.0f);
 	void AttemptNomination(CCSPlayerController* pController, const char* pszMapSubstring);
 	void PrintMapList(CCSPlayerController* pController);
 	int GetTotalNominations(int iMapIndex);
@@ -232,6 +232,7 @@ public:
 	void AddWorkshopDetailsQuery(std::shared_ptr<CMapSystemWorkshopDetailsQuery> pQuery) { m_vecWorkshopDetailsQueries.push_back(pQuery); }
 	void RemoveWorkshopDetailsQuery(std::shared_ptr<CMapSystemWorkshopDetailsQuery> pQuery) { m_vecWorkshopDetailsQueries.erase(std::remove(m_vecWorkshopDetailsQueries.begin(), m_vecWorkshopDetailsQueries.end(), pQuery), m_vecWorkshopDetailsQueries.end()); }
 	void SetPlayerNomination(int iPlayerSlot, int iMapIndex) { m_arrPlayerNominations[iPlayerSlot] = iMapIndex; }
+	void UpdateExtendCooldown();
 
 private:
 	int WinningMapIndex();
@@ -260,6 +261,7 @@ private:
 	std::weak_ptr<CTimer> m_pDownloadTimer;
 	std::vector<std::shared_ptr<CMapSystemWorkshopDetailsQuery>> m_vecWorkshopDetailsQueries;
 	int m_iSessionMaxPlayerCount = 0;
+	float m_fExtendCooldown = 0.0f;
 };
 
 extern CMapVoteSystem* g_pMapVoteSystem;
