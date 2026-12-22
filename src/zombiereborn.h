@@ -57,6 +57,28 @@ enum class EZSoundsType
 	INFECT_ONLY, // Only the infect scream heard
 };
 
+struct ZRSound
+{
+	const char* pszSound;
+	float flDuration;
+	int iActive = 0;
+
+	void EmitSound(CBaseEntity* pEntity)
+	{
+		// Prevent spamming sounds, which can cause static VC bug
+		if (iActive >= 3)
+			return;
+
+		pEntity->EmitSound(pszSound);
+		iActive++;
+
+		CTimer::Create(flDuration, TIMERFLAG_NONE, [this]() {
+			iActive--;
+			return -1.0f;
+		});
+	}
+};
+
 // model entries in zr classes
 struct ZRModelEntry
 {

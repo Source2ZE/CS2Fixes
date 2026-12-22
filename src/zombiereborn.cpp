@@ -57,6 +57,10 @@ static CHandle<CTeam> g_hTeamCT;
 static CHandle<CTeam> g_hTeamT;
 std::vector<ZEPlayerHandle> g_MotherZombies;
 
+static ZRSound g_ZombieDieSounds{"zr.amb.zombie_die", 1.45f};
+static ZRSound g_ScreamSounds{"zr.amb.scream", 1.66f};
+static ZRSound g_ZombiePainSounds{"zr.amb.zombie_pain", 1.37f};
+
 CZRPlayerClassManager* g_pZRPlayerClassManager = nullptr;
 ZRWeaponConfig* g_pZRWeaponConfig = nullptr;
 ZRHitgroupConfig* g_pZRHitgroupConfig = nullptr;
@@ -1347,7 +1351,7 @@ void ZR_Infect(CCSPlayerController* pAttackerController, CCSPlayerController* pV
 	// We disabled damage due to the delayed infection, restore
 	pVictimPawn->m_bTakesDamage(true);
 
-	pVictimPawn->EmitSound("zr.amb.scream");
+	g_ScreamSounds.EmitSound(pVictimPawn);
 
 	ZR_StripAndGiveKnife(pVictimPawn);
 
@@ -1388,7 +1392,7 @@ void ZR_InfectMotherZombie(CCSPlayerController* pVictimController, std::vector<S
 		pVictimPawn->Teleport(&origin, &rotation, &vec3_origin);
 	}
 
-	pVictimPawn->EmitSound("zr.amb.scream");
+	g_ScreamSounds.EmitSound(pVictimPawn);
 
 	std::shared_ptr<ZRZombieClass> pClass = g_pZRPlayerClassManager->GetZombieClass("MotherZombie");
 	if (pClass)
@@ -1578,7 +1582,7 @@ bool ZR_Hook_OnTakeDamage_Alive(CTakeDamageInfo* pInfo, CCSPlayerPawn* pVictimPa
 	}
 
 	if (g_cvarGroanChance.Get() && pVictimPawn->m_iTeamNum() == CS_TEAM_T && (rand() % g_cvarGroanChance.Get()) == 1)
-		pVictimPawn->EmitSound("zr.amb.zombie_pain");
+		g_ZombiePainSounds.EmitSound(pVictimPawn);
 
 	// grenade and molotov knockback
 	if (pAttackerPawn->m_iTeamNum() == CS_TEAM_CT && pVictimPawn->m_iTeamNum() == CS_TEAM_T)
@@ -1806,7 +1810,7 @@ void ZR_OnPlayerDeath(IGameEvent* pEvent)
 	ZR_CheckTeamWinConditions(pVictimPawn->m_iTeamNum() == CS_TEAM_T ? CS_TEAM_CT : CS_TEAM_T);
 
 	if (pVictimPawn->m_iTeamNum() == CS_TEAM_T && g_ZRRoundState == EZRRoundState::POST_INFECTION)
-		pVictimPawn->EmitSound("zr.amb.zombie_die");
+		g_ZombieDieSounds.EmitSound(pVictimPawn);
 
 	// respawn player
 	CHandle<CCSPlayerController> handle = pVictimController->GetHandle();
