@@ -490,4 +490,7 @@ private:
 
 extern CPlayerManager* g_playerManager;
 
+class CServerSideClient;
+void SyncLoadedSpawnGroups(CServerSideClient* pClient);
+
 void PrecacheBeaconParticle(IEntityResourceManifest* pResourceManifest);
