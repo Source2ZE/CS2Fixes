@@ -437,7 +437,7 @@ public:
 	bool IsUsingThirdPerson(CCSPlayerPawn* pPawn);
 	void CheckInfractions();
 	void FlashLightThink();
-	void CheckHideDistances();
+	void UpdateHideStates();
 	void SetupInfiniteAmmo();
 	CPlayerSlot GetSlotFromUserId(uint16 userid);
 	ZEPlayer* GetPlayerFromUserId(uint16 userid);

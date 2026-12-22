@@ -1051,17 +1051,14 @@ void CPlayerManager::FlashLightThink()
 CConVar<bool> g_cvarHideTeammatesOnly("cs2f_hide_teammates_only", FCVAR_NONE, "Whether to hide teammates only", false);
 CConVar<bool> g_cvarHideUpdateTeammateRadar("cs2f_hide_update_teammate_radar", FCVAR_NONE, "Whether to keep updating the radar positions of teammates hidden by hide", true);
 
-void CPlayerManager::CheckHideDistances()
+void CPlayerManager::UpdateHideStates()
 {
 	if (!g_pEntitySystem || !GetGlobals())
 		return;
 
-	VPROF("CPlayerManager::CheckHideDistances");
+	VPROF("CPlayerManager::UpdateHideStates");
 
-	// The game lists a teammate on the radar (CCSUsrMsg_ProcessSpottedEntityUpdate) only while it is outside the recipient's
-	// PVS; inside it, the radar follows the networked pawn. A teammate hidden nearby is inside the PVS but not networked,
-	// so its icon would stay where it was hidden. Send those positions ourselves. Enemies are never sent, so the game's
-	// spotting rules stay in charge of them.
+	// The game doesn't send radar updates for teammates in PVS, so hidden ones would freeze on the radar
 	NetMessageInfo_t* pRadarMsg = g_cvarEnableHide.Get() && g_cvarHideUpdateTeammateRadar.Get() ? g_pNetworkMessages->FindNetworkMessagePartial("ProcessSpottedEntityUpdate") : nullptr;
 
 	for (int i = 0; i < GetGlobals()->maxClients; i++)
@@ -1115,17 +1112,14 @@ void CPlayerManager::CheckHideDistances()
 					if (!pRadarData)
 					{
 						pRadarData = pRadarMsg->AllocateMessage()->ToPB<CCSUsrMsg_ProcessSpottedEntityUpdate>();
-						// false: a new update would clear the client's list of spotted entities the game sent
+						// A new update would clear the entities sent by the game
 						pRadarData->set_new_update(false);
 					}
 
-					// Same encoding as the game: class 1 is a player, the origin is sent divided by 4.
-					// The client finds the player by the controller's index as well as the pawn's. Using the controller's keeps the
-					// pawn out of the client's list of reported entities, which shows a dormant pawn as a visible enemy: a hidden
-					// teammate that turns into an enemy (infection) would otherwise appear on the radar until the game's next update.
+					// Use controller index, a pawn index would briefly reveal hidden teammates on the radar if they become an enemy
 					auto pEntry = pRadarData->add_entity_updates();
 					pEntry->set_entity_idx(pTargetController->entindex());
-					pEntry->set_class_id(1);
+					pEntry->set_class_id(1); // Player
 					pEntry->set_origin_x((int)(vecTargetPosition.x * 0.25f));
 					pEntry->set_origin_y((int)(vecTargetPosition.y * 0.25f));
 					pEntry->set_origin_z((int)(vecTargetPosition.z * 0.25f));
