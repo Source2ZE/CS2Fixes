@@ -23,6 +23,7 @@
 #include "customio.h"
 #include "entities.h"
 #include "entity/cgamerules.h"
+#include "entitylistener.h"
 #include "idlemanager.h"
 #include "leader.h"
 #include "playermanager.h"
@@ -128,6 +129,7 @@ GS_EVENT_MEMBER(CGameSystem, BuildGameSessionManifest)
 	ZR_Precache(pResourceManifest);
 	PrecacheBeaconParticle(pResourceManifest);
 	Leader_Precache(pResourceManifest);
+	HEGrenadeModel_Precache(pResourceManifest);
 
 	pResourceManifest->AddResource(g_cvarBurnParticle.Get().String());
 }
