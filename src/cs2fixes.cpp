@@ -166,7 +166,7 @@ bool CS2Fixes::Load(PluginId id, ISmmAPI* ismm, char* error, size_t maxlen, bool
 
 	// Check hide distance
 	CTimer::Create(0.5f, TIMERFLAG_NONE, []() {
-		g_playerManager->CheckHideDistances();
+		g_playerManager->UpdateHideStates();
 		return 0.5f;
 	});
 
