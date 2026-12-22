@@ -19,6 +19,7 @@
 
 #pragma once
 #include "gameentitysystem.h"
+#include "gamesystem.h"
 
 class CEntityListener final : public IEntityListener
 {
@@ -29,3 +30,5 @@ class CEntityListener final : public IEntityListener
 };
 
 extern CEntityListener* g_pEntityListener;
+
+void HEGrenadeModel_Precache(IEntityResourceManifest* pResourceManifest);

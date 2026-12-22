@@ -22,7 +22,9 @@
 #include "cs2_sdk/entity/cbaseentity.h"
 #include "cs2_sdk/entity/customhudlayout.h"
 #include "cs2fixes.h"
+#include "ctimer.h"
 #include "entities.h"
+#include "entity/cbasemodelentity.h"
 #include "entity/cgamerules.h"
 #include "entityclass.h"
 #include "entwatch.h"
@@ -30,6 +32,13 @@
 CEntityListener* g_pEntityListener = nullptr;
 
 CConVar<bool> g_cvarGrenadeNoBlock("cs2f_noblock_grenades", FCVAR_NONE, "Whether to use noblock on grenade projectiles", false);
+CConVar<CUtlString> g_cvarHEGrenadeModelPath("cs2f_he_grenade_model_path", FCVAR_NONE, ".vmdl file to be precached and used for thrown HE grenades, uses stock model if empty", "");
+
+void HEGrenadeModel_Precache(IEntityResourceManifest* pResourceManifest)
+{
+	if (g_cvarHEGrenadeModelPath.Get().Length() != 0)
+		pResourceManifest->AddResource(g_cvarHEGrenadeModelPath.Get().String());
+}
 
 void CEntityListener::OnEntitySpawned(CEntityInstance* pEntity)
 {
@@ -40,6 +49,19 @@ void CEntityListener::OnEntitySpawned(CEntityInstance* pEntity)
 
 	if (g_cvarGrenadeNoBlock.Get() && V_stristr(pEntity->GetClassname(), "_projectile"))
 		reinterpret_cast<CBaseEntity*>(pEntity)->SetCollisionGroup(COLLISION_GROUP_DEBRIS);
+
+	if (g_cvarHEGrenadeModelPath.Get().Length() != 0 && !V_strcmp(pEntity->GetClassname(), "hegrenade_projectile"))
+	{
+		// Can't set the model until the projectile has finished spawning
+		CHandle<CBaseModelEntity> hProjectile(reinterpret_cast<CBaseModelEntity*>(pEntity));
+
+		CTimer::Create(0.f, TIMERFLAG_MAP, [hProjectile]() {
+			if (CBaseModelEntity* pProjectile = hProjectile.Get())
+				pProjectile->SetModel(g_cvarHEGrenadeModelPath.Get().String());
+
+			return -1.f;
+		});
+	}
 
 	EntityHandler_OnEntitySpawned(reinterpret_cast<CBaseEntity*>(pEntity));
 
