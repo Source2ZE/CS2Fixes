@@ -20,6 +20,7 @@
 #include "playermanager.h"
 #include "adminsystem.h"
 #include "commands.h"
+#include "cstrike15_usermessages.pb.h"
 #include "ctime"
 #include "ctimer.h"
 #include "engine2/igameeventsystem.h"
@@ -1048,13 +1049,17 @@ void CPlayerManager::FlashLightThink()
 }
 
 CConVar<bool> g_cvarHideTeammatesOnly("cs2f_hide_teammates_only", FCVAR_NONE, "Whether to hide teammates only", false);
+CConVar<bool> g_cvarHideUpdateTeammateRadar("cs2f_hide_update_teammate_radar", FCVAR_NONE, "Whether to keep updating the radar positions of teammates hidden by hide", true);
 
-void CPlayerManager::CheckHideDistances()
+void CPlayerManager::UpdateHideStates()
 {
 	if (!g_pEntitySystem || !GetGlobals())
 		return;
 
-	VPROF("CPlayerManager::CheckHideDistances");
+	VPROF("CPlayerManager::UpdateHideStates");
+
+	// The game doesn't send radar updates for teammates in PVS, so hidden ones would freeze on the radar
+	NetMessageInfo_t* pRadarMsg = g_cvarEnableHide.Get() && g_cvarHideUpdateTeammateRadar.Get() ? g_pNetworkMessages->FindNetworkMessagePartial("ProcessSpottedEntityUpdate") : nullptr;
 
 	for (int i = 0; i < GetGlobals()->maxClients; i++)
 	{
@@ -1081,6 +1086,7 @@ void CPlayerManager::CheckHideDistances()
 
 		auto vecPosition = pPawn->GetAbsOrigin();
 		int team = pController->m_iTeamNum;
+		CNetMessagePB<CCSUsrMsg_ProcessSpottedEntityUpdate>* pRadarData = nullptr;
 
 		for (int j = 0; j < GetGlobals()->maxClients; j++)
 		{
@@ -1094,8 +1100,39 @@ void CPlayerManager::CheckHideDistances()
 				auto pTargetPawn = pTargetController->GetPawn();
 
 				if (pTargetPawn && pTargetPawn->IsAlive() && (!g_cvarHideTeammatesOnly.Get() || pTargetController->m_iTeamNum == team))
-					player->SetTransmit(j, pTargetPawn->GetAbsOrigin().DistToSqr(vecPosition) <= hideDistance * hideDistance);
+				{
+					Vector vecTargetPosition = pTargetPawn->GetAbsOrigin();
+					bool bHide = vecTargetPosition.DistToSqr(vecPosition) <= hideDistance * hideDistance;
+
+					player->SetTransmit(j, bHide);
+
+					if (!bHide || !pRadarMsg || pTargetController->m_iTeamNum != team)
+						continue;
+
+					if (!pRadarData)
+					{
+						pRadarData = pRadarMsg->AllocateMessage()->ToPB<CCSUsrMsg_ProcessSpottedEntityUpdate>();
+						// A new update would clear the entities sent by the game
+						pRadarData->set_new_update(false);
+					}
+
+					// Use controller index, a pawn index would briefly reveal hidden teammates on the radar if they become an enemy
+					auto pEntry = pRadarData->add_entity_updates();
+					pEntry->set_entity_idx(pTargetController->entindex());
+					pEntry->set_class_id(1); // Player
+					pEntry->set_origin_x((int)(vecTargetPosition.x * 0.25f));
+					pEntry->set_origin_y((int)(vecTargetPosition.y * 0.25f));
+					pEntry->set_origin_z((int)(vecTargetPosition.z * 0.25f));
+					pEntry->set_angle_y((int)pTargetPawn->GetAbsRotation().y);
+				}
 			}
+		}
+
+		if (pRadarData)
+		{
+			CSingleRecipientFilter filter(i);
+			g_gameEventSystem->PostEventAbstract(-1, false, &filter, pRadarMsg, pRadarData, 0);
+			delete pRadarData;
 		}
 	}
 }
